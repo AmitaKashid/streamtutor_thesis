@@ -1,4 +1,4 @@
-import tempfile,time,unittest
+import tempfile,time,unittest,threading
 from pathlib import Path
 from judge.runtime_bridge_v1 import Candidate, DeliveryCoordinator
 from judge.runtime_service_v1 import RuntimeJudgeService
@@ -48,4 +48,30 @@ class CoordinatorTests(unittest.TestCase):
         self.bridge.candidate_ready(c)
         outcomes=self.bridge.acknowledge('turn',delivered=True)
         self.assertEqual(sum(status=='skipped' for _,status in outcomes),1)
+
+    def test_delivery_is_spooled_before_judge_is_available(self):
+        ready=threading.Event(); calls=[]
+        service=RuntimeJudgeService(Path(self.tmp.name)/'offline.sqlite',
+                                    lambda r:(calls.append(r.evaluation_dimension) or 4,'Valid'),
+                                    readiness=ready.is_set,readiness_interval=.02,poll_interval=.01)
+        try:
+            bridge=DeliveryCoordinator(service,rubric_sha256='rubric',judge_prompt_sha256='prompt')
+            bridge.candidate_ready(self.c)
+            self.assertEqual(calls,[])
+            submitted=bridge.acknowledge('turn',delivered=True)
+            self.assertEqual(len(submitted),7)
+            self.assertTrue(all(status=='queued' for _,status in submitted))
+            time.sleep(.06)
+            self.assertTrue(all(service.read(key)['status']=='queued' for key,_ in submitted))
+            self.assertEqual(calls,[])
+            ready.set()
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                if all(service.read(key)['status']=='valid' for key,_ in submitted): break
+                time.sleep(.01)
+            self.assertEqual(len(set(calls)),7)
+            self.assertTrue(all(service.read(key)['status']=='valid' for key,_ in submitted))
+            self.assertEqual(bridge.acknowledge('turn',delivered=True),[])
+        finally:
+            service.close()
 if __name__=='__main__': unittest.main()

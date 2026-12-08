@@ -7,6 +7,7 @@ connects each endpoint when ready. It starts Phase 2 with --reuse-stack.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -256,11 +257,9 @@ def watch_judge_and_start_api(env):
         elif process is not None:
             log_change("api", "[ERROR] Frontend API exited. Check its window; it will not be restarted automatically.")
             return
-        elif not healthy(8004):
-            log_change("api", "[WAIT] Frontend API needs the FARE judge on port 8004. Judge scoring remains enabled.")
         else:
             process = new_window([sys.executable, "-u", str(ROOT / "task5_acceptance.py"), "serve"], env=env)
-            log_change("api", "[START] Frontend API with FARE judge enabled; keep its window open.")
+            log_change("api", "[START] Frontend API; eligible evaluations queue while FARE is unavailable.")
         time.sleep(POLL_SECONDS)
 
 
@@ -297,6 +296,10 @@ def start_local_services(env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--api-only', action='store_true',
+                        help='Start only the API with normal audio routes; reuse the running supervisor')
+    args = parser.parse_args()
     if os.name != "nt":
         raise RuntimeError("Run this launcher on Windows.")
     required = ("frontend_api.py", "task5_acceptance.py", "scripts/start_all_models.py",
@@ -307,6 +310,19 @@ def main():
     if missing:
         raise RuntimeError("Run from the llmtutor folder. Missing files: " + ", ".join(missing))
     sys.path.insert(0, str(ROOT))
+    if args.api_only:
+        env = prepare_audio_routes()
+        if healthy(8001, field="ok", expected=True):
+            print("[REUSE] Frontend API is already responding on port 8001.", flush=True)
+            return
+        if not is_free(8001):
+            raise RuntimeError("Port 8001 is occupied but not healthy; no process was stopped.")
+        print("[START] Frontend API; eligible evaluations queue while FARE is unavailable. Keep this window open.", flush=True)
+        result = subprocess.run([sys.executable, '-u', str(ROOT / 'task5_acceptance.py'), 'serve'],
+                                cwd=str(ROOT), env=env, check=False)
+        if result.returncode:
+            raise RuntimeError(f"Frontend API exited with code {result.returncode}.")
+        return
     from scripts import start_all_models as cluster
 
     # Refuse duplicate supervisors. No existing process is stopped.
@@ -329,7 +345,7 @@ def main():
     new_window([sys.executable, "-u", str(ROOT / "scripts" / "start_all_models.py"),
                 "--reuse-stack", "--wait-seconds", "14400"], env=env)
     print("[WEB] Open http://localhost:3000 once the frontend is ready.", flush=True)
-    print("[WEB] The API waits for FARE. Select a model after its endpoint is ready.", flush=True)
+    print("[WEB] FARE may remain queued; select a tutor model after its endpoint is ready.", flush=True)
     print("[RESUME] Keep this window and the service windows open.", flush=True)
     try:
         while True:

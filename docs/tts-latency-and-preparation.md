@@ -52,9 +52,24 @@ The launcher can be started from the project root on Windows:
 ```
 
 It reuses current cluster jobs, submits only missing jobs, and connects them
-independently. The API still waits for the configured FARE judge. Stop an older
+independently. The API can start while FARE is queued; eligible delivered
+evaluations remain in the local bounded spool until FARE is ready. Stop an older
 launcher before starting it; keep the service windows open. These Windows and
 cluster processes require an end-to-end test in the target environment.
+
+If the older supervisor is already running and only the API is missing,
+`scripts/start_streamtutor_resume.py --api-only` starts that API with the same
+audio routes while the older supervisor continues monitoring Slurm jobs.
+After the judge connects, queued work is processed without restarting the API.
+The spool remains bounded at 32 evaluation entries, not 32 conversations; one
+fully delivered response can generate up to seven entries. Additional eligible
+entries are recorded as `skipped` with reason `queue_full` and logged. Questions
+without an exact independently verified reference are also skipped rather than
+assigned a score. An unavailable judge therefore does not guarantee that all
+future turns will eventually receive scores. If FARE becomes unavailable during
+an inference attempt, the worker records the outage in the SQLite
+`availability_events` table and requeues the evaluation without consuming a
+scoring attempt. Normal scoring errors retain the existing failure handling.
 
 ## What the measurements mean
 

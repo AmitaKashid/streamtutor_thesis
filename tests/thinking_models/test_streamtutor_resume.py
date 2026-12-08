@@ -1,12 +1,14 @@
 import importlib.util
 import io
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import sys
 
 PATH = Path(__file__).resolve().parents[2] / "scripts" / "start_streamtutor_resume.py"
 spec = importlib.util.spec_from_file_location("resume", PATH)
@@ -99,15 +101,16 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(command[0], "ssh")
         self.assertIn("127.0.0.1:8002:gpu08:8002", command)
 
-    def test_api_does_not_disable_judge_when_judge_is_pending(self):
+    def test_api_starts_without_waiting_for_judge(self):
         with mock.patch.object(resume, "healthy", return_value=False), \
              mock.patch.object(resume, "is_free", return_value=True), \
              mock.patch.object(resume, "new_window") as start, \
              mock.patch.object(resume.time, "sleep", side_effect=OneCycle):
             with self.assertRaises(OneCycle):
                 resume.watch_judge_and_start_api({})
-        start.assert_not_called()
-        self.assertIn("Judge scoring remains enabled", resume.LOGGED["api"])
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0][-2:], [str(resume.ROOT / "task5_acceptance.py"), "serve"])
+        self.assertIn("evaluations queue", resume.LOGGED["api"])
 
     def test_judge_ready_starts_normal_api_with_tts_environment(self):
         def healthy(port, *args, **kwargs):
@@ -121,6 +124,26 @@ class ResumeTests(unittest.TestCase):
                 resume.watch_judge_and_start_api(env)
         self.assertEqual(start.call_args.kwargs["env"], env)
         self.assertEqual(start.call_args.args[0][-2:], [str(resume.ROOT / "task5_acceptance.py"), "serve"])
+
+    def test_api_only_preserves_audio_routes_without_starting_jobs(self):
+        env = {"AUDIOCPP_QWEN3_BASE_URL": "http://127.0.0.1:8098"}
+        fake_os = SimpleNamespace(name='nt', environ=os.environ, pathsep=os.pathsep)
+        previous_path = list(sys.path)
+        try:
+            with mock.patch.object(resume, 'os', fake_os), \
+                 mock.patch.object(sys, 'argv', ['launcher', '--api-only']), \
+                 mock.patch.object(Path, 'is_file', return_value=True), \
+                 mock.patch.object(resume, 'prepare_audio_routes', return_value=env), \
+                 mock.patch.object(resume, 'healthy', return_value=False), \
+                 mock.patch.object(resume, 'is_free', return_value=True), \
+                 mock.patch.object(resume.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run, \
+                 mock.patch.object(resume, 'new_window') as window:
+                resume.main()
+        finally:
+            sys.path[:] = previous_path
+        window.assert_not_called()
+        self.assertEqual(run.call_args.kwargs['env'], env)
+        self.assertEqual(run.call_args.args[0][-2:], [str(resume.ROOT / 'task5_acceptance.py'), 'serve'])
 
     def test_unhealthy_occupied_port_is_not_stopped_or_replaced(self):
         with mock.patch.object(resume, "healthy", return_value=False), \

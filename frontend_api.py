@@ -316,7 +316,9 @@ def startup_runtime_v1():
         if not callable(evaluator):
             raise TypeError("judge evaluator factory must return a callable")
         spool = PROJECT_ROOT / "judge_outputs" / "runtime_v1_spool.sqlite"
-        service = RuntimeJudgeService(spool, evaluator, max_attempts=1)
+        readiness = getattr(evaluator, 'is_ready', None)
+        service = RuntimeJudgeService(spool, evaluator, max_attempts=1,
+                                      readiness=readiness if callable(readiness) else None)
         bridge = DeliveryCoordinator(service, rubric_sha256=rubric,
                                      judge_prompt_sha256=prompt,
                                      judge_model_id="fare_20b_q4")
@@ -677,7 +679,9 @@ def is_valid_normal_user_text(text: str, audio_np: np.ndarray) -> bool:
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    bridge = _runtime_v1_bridge
+    judge_state = bridge.service.readiness_state if bridge is not None else 'disabled'
+    return {"ok": True, "judge": judge_state}
 
 @app.get("/models")
 def list_models():
