@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from typing import Iterator, Optional
 
 
+class GenerationLengthLimitError(RuntimeError):
+    """The server stopped at a generation or context limit; output is partial."""
+
+
 @dataclass
 class GenerationResult:
     text: str

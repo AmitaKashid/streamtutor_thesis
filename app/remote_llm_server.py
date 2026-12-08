@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import queue
 import sys
 import time
 import threading
@@ -23,6 +25,80 @@ app = FastAPI(title="Remote LLM Server")
 
 LLM = None
 LLM_LOCK = threading.Lock()
+_STREAM_END = object()
+
+
+def cancellable_events(prompt: str):
+    """Stream one serialized generation; drop queued work on disconnect.
+
+    Native model calls stay in one worker thread. If cancellation happens
+    during a native call, its lock remains held until that call returns; it is
+    never released while another thread could still be using the model.
+    """
+    outgoing = queue.Queue(maxsize=32)
+    cancelled = threading.Event()
+    queued_at = time.perf_counter()
+
+    def put(event):
+        while not cancelled.is_set():
+            try:
+                outgoing.put(event, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def generate():
+        acquired = False
+        stream = None
+        started = None
+        try:
+            while not cancelled.is_set():
+                if LLM_LOCK.acquire(timeout=0.1):
+                    acquired = True
+                    break
+            if not acquired or cancelled.is_set():
+                return
+            started = time.perf_counter()
+            stream = iter(LLM.stream_events(prompt))
+            for event in stream:
+                if cancelled.is_set() or not put(event):
+                    return
+        except Exception as exc:
+            put({"error": {"type": type(exc).__name__}})
+        finally:
+            if stream is not None:
+                try:
+                    close = getattr(stream, "close", None)
+                    if close:
+                        close()
+                except Exception:
+                    pass
+            if acquired:
+                LLM_LOCK.release()
+            finished = time.perf_counter()
+            wait = (started or finished) - queued_at
+            generation = finished - started if started is not None else 0.0
+            print(f"[LLM STREAM] queue_wait_s={wait:.3f} generation_s={generation:.3f} "
+                  f"cancelled={cancelled.is_set()}", flush=True)
+            put(_STREAM_END)
+
+    async def events():
+        worker = threading.Thread(target=generate, name="llm-stream", daemon=True)
+        worker.start()
+        try:
+            while True:
+                try:
+                    event = await asyncio.to_thread(outgoing.get, True, 0.1)
+                except queue.Empty:
+                    continue
+                if event is _STREAM_END:
+                    return
+                yield json.dumps(event) + "\n"
+        finally:
+            cancelled.set()
+
+    return events()
 
 
 def build_llm(
@@ -157,17 +233,7 @@ async def stream(request: Request):
     body = await request.json()
     prompt = (body.get("prompt") or "").strip()
 
-    def event_iter():
-        # Native counters are process-wide for the model context. Serialize the
-        # entire request so another generation cannot mix its timing values.
-        with LLM_LOCK:
-            try:
-                for event in LLM.stream_events(prompt):
-                    yield json.dumps(event) + "\n"
-            except Exception as exc:
-                yield json.dumps({"error": {"type": type(exc).__name__}}) + "\n"
-
-    return StreamingResponse(event_iter(), media_type="application/x-ndjson")
+    return StreamingResponse(cancellable_events(prompt), media_type="application/x-ndjson")
 
 
 def main():

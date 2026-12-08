@@ -15,10 +15,6 @@ except Exception:
     sd = None
 
 from tts.base_engine import BaseTTSEngine
-try:
-    from tts.chatterbox_engine import TTSConfig
-except Exception:
-    TTSConfig = None
 
 
 @dataclass
@@ -26,7 +22,7 @@ class TTSRequest:
     text: str
     request_id: str
     voice_prompt: Optional[Path] = None
-    config: Optional[TTSConfig] = None
+    config: object | None = None
     save_to: Optional[Path] = None
     play_audio: bool = False
 

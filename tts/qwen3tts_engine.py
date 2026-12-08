@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import Iterable, Iterator, Optional, Tuple
 
 import numpy as np
 import soundfile as sf
@@ -20,36 +20,13 @@ import torch
 import os
 import shutil
 from tts.base_engine import BaseTTSEngine, StreamingTextChunk
+from tts.qwen3_voices import QWEN3_TTS_SPEAKERS, QWEN3_TTS_LANGUAGES
 
 
 # ---------------------------------------------------------------------------
 # Speaker and language catalogs
 # ---------------------------------------------------------------------------
 
-QWEN3_TTS_SPEAKERS: List[str] = [
-    "Vivian",
-    "Serena",
-    "Ryan",
-    "Aiden",
-    "Ono_Anna",
-    "Sohee",
-    "Uncle_Fu",
-    "Dylan",
-    "Eric",
-]
-
-QWEN3_TTS_LANGUAGES: List[str] = [
-    "en",
-    "zh",
-    "ja",
-    "ko",
-    "de",
-    "fr",
-    "ru",
-    "pt",
-    "es",
-    "it",
-]
 QWEN3_LANGUAGE_NAME_MAP = {
     "en": "English",
     "zh": "Chinese",

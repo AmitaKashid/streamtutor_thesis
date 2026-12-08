@@ -35,6 +35,7 @@ import { createSynchronizedPlayback } from "./synchronized-playback.mjs";
 import { createMetricsLedger } from "./metrics-ledger.mjs";
 import { TutorMarkdown } from "./tutor-markdown";
 import { createAudioResampler } from "./audio-resampler.mjs";
+import { ttsModelOptions } from "./tts-model-options.mjs";
 
 
 type Stage =
@@ -119,6 +120,8 @@ interface TutorConfig {
   conversationMaxTurns: string;
 }
 
+type TTSOption = { value: string; label: string; disabled?: boolean; reason?: string };
+
 type ServerEvent =
   | { type: "stage"; value: Stage }
   | { type: "llm_chunk"; turn_id: string; text: string }
@@ -137,11 +140,14 @@ type ServerEvent =
   | { type: "tutor_turn_started"; turn_id: string; delivery_mode: "audio" | "text"; model?: string | null }
   | { type: "text_interrupted"; turn_id: string }
   | { type: "audio_chunk"; turn_id: string; data: string; sample_rate: number; channels: number; text?: string | null; text_sync?: "segment" | null; segment_id?: string | null; sample_offset?: number | null; word_timings?: Array<{text: string; start: number; end: number}> | null }
-  | { type: "audio_segment_start"; turn_id: string; segment_id: string; text: string; caption_mode: "acoustic" | "segment" }
+  | { type: "audio_segment_start"; turn_id: string; segment_id: string; text: string; caption_mode: "acoustic" | "segment"; buffer_until_complete?: boolean; buffer_min_seconds?: number | null }
   | { type: "audio_segment_end"; turn_id: string; segment_id: string; total_samples: number; sample_rate: number }
   | { type: "audio_words"; turn_id: string; segment_id: string; words: Array<{text:string;start:number;end:number}> }
   | { type: "audio_text"; turn_id: string; text: string }
   | { type: "alignment_warning"; turn_id: string }
+  | { type: "generation_truncated"; turn_id: string }
+  | { type: "tts_preparation"; model: string; status: "preparing" | "ready" | "deferred" | "failed" }
+  | { type: "llm_waiting"; turn_id: string; seconds: number }
   | { type: "audio_pause" | "audio_resume"; turn_id: string }
   | { type: "audio_done"; turn_id: string }
   | { type: "text_complete"; turn_id: string; text: string }
@@ -170,7 +176,7 @@ const LLM_MODELS = [
   { value: "bonsai2_9b_thinking", label: "Bonsai 2 9B Thinking" },
 ];
 
-const TTS_BACKENDS = [
+const TTS_BACKENDS: TTSOption[] = [
   { value: "kokoro", label: "Kokoro" },
   { value: "chatterbox", label: "Chatterbox" },
   { value: "chatterbox_stream", label: "Chatterbox Stream" },
@@ -305,6 +311,8 @@ function useTutorSocket(url: string) {
   const [pendingTextDelivery, setPendingTextDelivery] = useState<{turnId: string; messageId: string; text: string} | null>(null);
   const [partialText, setPartialText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null);
+  const [ttsPreparation, setTtsPreparation] = useState<{model: string; status: "preparing" | "ready" | "deferred" | "failed"} | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const metricsLedgerRef = useRef(createMetricsLedger());
 
@@ -509,7 +517,12 @@ function useTutorSocket(url: string) {
             console.log("Backend applied config:", data.data);
             return;
           }
+          if (data.type === "tts_preparation") {
+            setTtsPreparation({ model: data.model, status: data.status });
+            return;
+          }
           if (data.type === "tutor_turn_started") {
+            setGenerationNotice(null);
             // Never mark the prior turn delivered when a new turn starts.
             if (playbackTurnIdRef.current &&
                 playbackTurnIdRef.current !== data.turn_id) {
@@ -552,7 +565,7 @@ function useTutorSocket(url: string) {
 
           if (data.type === "audio_segment_start") {
             if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
-            getPlayback().startSegment(data.turn_id, data.segment_id, data.text, data.caption_mode);
+            getPlayback().startSegment(data.turn_id, data.segment_id, data.text, data.caption_mode, data.buffer_until_complete === true, data.buffer_min_seconds);
             if (data.caption_mode === "segment") console.info("[CAPTIONS] Segment timing; CPU word tracking unavailable or disabled.");
             return;
           }
@@ -603,6 +616,18 @@ function useTutorSocket(url: string) {
           if (data.type === "alignment_warning") {
             if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
             setError("Word timing was unavailable for part of this answer. That text will appear after its speech.");
+            return;
+          }
+
+          if (data.type === "generation_truncated") {
+            if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
+            setGenerationNotice("The model reached its response limit. The answer may be incomplete; ask a follow-up to continue.");
+            return;
+          }
+
+          if (data.type === "llm_waiting") {
+            if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
+            setGenerationNotice("Waiting for the selected language model to respond. It may be busy.");
             return;
           }
 
@@ -737,7 +762,9 @@ function useTutorSocket(url: string) {
 
           if (data.type === "llm_chunk") {
             // With speech enabled, text is shown from the audio queue instead.
-            if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current || deliveryModeRef.current !== "text") return;
+            if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
+            setGenerationNotice(null);
+            if (deliveryModeRef.current !== "text") return;
             setStage("streaming");
             appendAssistantText(data.turn_id, data.text);
             return;
@@ -861,6 +888,8 @@ function useTutorSocket(url: string) {
     capturedText,
     partialText,
     error,
+    generationNotice,
+    ttsPreparation,
     send,
     resetTurnMetrics,
     setStage,
@@ -886,7 +915,7 @@ function SelectField({
   label: string;
   value: string;
   onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; disabled?: boolean; reason?: string }>;
 }) {
   return (
     <div className="h-[68px] rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
@@ -901,7 +930,7 @@ function SelectField({
           className="h-6 w-full appearance-none bg-transparent pr-7 text-sm font-medium text-slate-900 outline-none"
         >
           {options.map((option) => (
-            <option key={option.value} value={option.value}>
+            <option key={option.value} value={option.value} disabled={option.disabled} title={option.reason}>
               {option.label}
             </option>
           ))}
@@ -1014,10 +1043,12 @@ function ConfigPanel({
   config,
   setConfig,
   onReset,
+  ttsOptions,
 }: {
   config: TutorConfig;
   setConfig: React.Dispatch<React.SetStateAction<TutorConfig>>;
   onReset: () => void;
+  ttsOptions: TTSOption[];
 }) {
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-3 pb-4 shadow-sm">
@@ -1056,7 +1087,7 @@ function ConfigPanel({
           label="TTS backend"
           value={config.ttsBackend}
           onChange={(ttsBackend) => setConfig((c) => ({ ...c, ttsBackend }))}
-          options={TTS_BACKENDS}
+          options={ttsOptions}
         />
 
         <SelectField
@@ -1912,6 +1943,8 @@ export default function Page() {
     capturedText,
     partialText,
     error,
+    generationNotice,
+    ttsPreparation,
     send,
     resetTurnMetrics,
     setStage,
@@ -1923,6 +1956,23 @@ export default function Page() {
 
   const [listening, setListening] = useState(false);
   const [config, setConfig] = useState<TutorConfig>(defaultConfig);
+  const [ttsOptions, setTtsOptions] = useState<TTSOption[]>(TTS_BACKENDS);
+
+  useEffect(() => {
+    if (!connected) return;
+    const controller = new AbortController();
+    fetch("http://127.0.0.1:8001/tts/models", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Speech model catalog is unavailable");
+        return response.json();
+      })
+      .then((data: unknown) => {
+        const options = ttsModelOptions(data);
+        if (options) setTtsOptions(options);
+      })
+      .catch(() => { /* Keep the familiar choices if the catalog cannot be loaded. */ });
+    return () => controller.abort();
+  }, [connected]);
 
   useEffect(() => {
     if (connected) send({ action: "set_speech_output", tts_enabled: config.ttsEnabled });
@@ -1934,6 +1984,20 @@ export default function Page() {
     if (connected) send({ action: "set_thinking", thinking_enabled: config.thinkingEnabled });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected, config.thinkingEnabled]);
+
+  // Prepare the selected voice during idle time, before the next question.
+  // The backend cancels or defers this work when an actual turn begins.
+  useEffect(() => {
+    if (!connected) return;
+    if (!config.ttsEnabled) {
+      send({ action: "cancel_tts_preparation" });
+      return;
+    }
+    send({ action: "prepare_tts", model: config.ttsBackend,
+      voice: config.qwen3Speaker, language: config.qwen3Language });
+  // send reads the current socket; only voice-selection changes should reprepare.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, config.ttsEnabled, config.ttsBackend, config.qwen3Speaker, config.qwen3Language]);
 
   const shouldKeepListeningRef = useRef(false);
   const assistantOutputActiveRef = useRef(false);
@@ -2201,6 +2265,13 @@ export default function Page() {
               <span className="rounded-full border border-orange-200 bg-orange-50 px-3 py-1 text-xs font-bold text-orange-700">
                 TTS: {config.ttsBackend}
               </span>
+              {config.ttsEnabled && ttsPreparation?.model === config.ttsBackend ? (
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600" role="status">
+                  {ttsPreparation.status === "preparing" ? "Preparing voice…" :
+                    ttsPreparation.status === "ready" ? "Voice prepared" :
+                      ttsPreparation.status === "deferred" ? "Voice prepares on use" : "Voice preparation unavailable"}
+                </span>
+              ) : null}
               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
                 {config.ragEnabled ? `RAG top-${config.ragTopK}` : "RAG off"}
               </span>
@@ -2212,6 +2283,7 @@ export default function Page() {
           <ConfigPanel
             config={config}
             setConfig={setConfig}
+            ttsOptions={ttsOptions}
             onReset={() => setConfig(defaultConfig)}
           />
 
@@ -2252,8 +2324,21 @@ export default function Page() {
               </section>
 
               <AnimatePresence>
+                {generationNotice ? (
+                  <motion.div
+                    key="generation-notice"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 8 }}
+                    role="status"
+                    className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
+                  >
+                    {generationNotice}
+                  </motion.div>
+                ) : null}
                 {error ? (
                   <motion.div
+                    key="error"
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 8 }}

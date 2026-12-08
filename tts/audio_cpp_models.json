@@ -1,0 +1,9 @@
+{
+  "models": [
+    {"id": "kokoro", "label": "Kokoro", "server_model": "streamtutor-tts", "family": "kokoro_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "voice": "af_heart"},
+    {"id": "chatterbox", "label": "Chatterbox", "server_model": "streamtutor-chatterbox", "family": "chatterbox", "task": "tts", "mode": "offline", "sample_rate": 24000, "channels": 1},
+    {"id": "chatterbox_stream", "label": "Chatterbox Stream (segments)", "server_model": "streamtutor-chatterbox", "family": "chatterbox", "task": "tts", "mode": "offline", "sample_rate": 24000, "channels": 1},
+    {"id": "voxtral", "label": "Voxtral", "server_model": "streamtutor-voxtral", "family": "voxtral_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "voice": "casual_male"},
+    {"id": "qwen3", "label": "Qwen3 TTS", "server_model": "streamtutor-qwen3", "family": "qwen3_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "voice": "Vivian"}
+  ]
+}

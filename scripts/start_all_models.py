@@ -1,10 +1,12 @@
 """Start the existing StreamTutor stack and connect both thinking models.
 
 Run on Windows: .venv/Scripts/python.exe scripts/start_all_models.py
-Use --reuse-stack to leave the existing local stack and legacy jobs alone.
+Use --reuse-stack to skip Phase 1 cleanup. Phase 2 reuses existing thinking
+jobs and may submit missing ones; it does not cancel them.
 """
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 KEY = Path.home() / '.ssh' / 'llmtutor_ed25519'
 USER = 'ovyj81af'
 LOGIN = 'sofja.urz.uni-magdeburg.de'
@@ -94,7 +98,8 @@ def wait_node(name, jobid, timeout):
 
 def healthy(port):
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f'http://127.0.0.1:{port}/health', timeout=3) as response:
             return json.load(response).get('status') == 'ok'
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -134,7 +139,8 @@ def remote_models(node, port):
 
 def local_models(port):
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}/v1/models', timeout=5) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f'http://127.0.0.1:{port}/v1/models', timeout=5) as response:
             return json.load(response)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise RuntimeError(f'localhost:{port}: could not read /v1/models: {exc}') from exc
@@ -182,9 +188,76 @@ def port_free(port):
             return False
 
 
+def connect_thinking_model(name, model_key, local_port, remote_port, jobid, timeout):
+    """Connect one verified server independently of the other Slurm jobs."""
+    node = wait_node(name, jobid, timeout)
+    wait_remote_model(name, jobid, node, remote_port, model_key)
+    if healthy(local_port):
+        verify_model_identity(model_key, local_models(local_port))
+        print(f'{name}: localhost:{local_port} reports the expected model; reusing endpoint.', flush=True)
+        print('  Model identity does not establish which job owns the existing tunnel.', flush=True)
+        return
+    if not port_free(local_port):
+        raise RuntimeError(f'Local port {local_port} is occupied but not healthy. Inspect its owner before retrying.')
+    command = ['ssh', '-i', str(KEY), '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
+               '-o', 'ServerAliveInterval=30', '-N', '-L',
+               f'127.0.0.1:{local_port}:{node}:{remote_port}', f'{USER}@{LOGIN}']
+    tunnel = subprocess.Popen(command, creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if healthy(local_port):
+            try:
+                verify_model_identity(model_key, local_models(local_port))
+            except Exception:
+                tunnel.terminate()
+                raise
+            print(f'{name}: localhost:{local_port} reports the expected model.', flush=True)
+            return
+        if tunnel.poll() is not None:
+            raise RuntimeError(f'{name}: SSH tunnel exited; inspect its window and local port {local_port}.')
+        time.sleep(1)
+    tunnel.terminate()
+    raise TimeoutError(f'{name}: tunnel did not become healthy on localhost:{local_port}.')
+
+
+def connect_thinking_models(pending, timeout):
+    """A slow or failed job must not prevent other ready models connecting."""
+    failures = []
+    if not pending:
+        return failures
+    with ThreadPoolExecutor(max_workers=len(pending), thread_name_prefix='llm-connect') as pool:
+        tasks = {pool.submit(connect_thinking_model, name, key, local, remote, jobid, timeout): name
+                 for name, key, local, remote, jobid in pending}
+        for task in as_completed(tasks):
+            name = tasks[task]
+            try:
+                task.result()
+            except (OSError, RuntimeError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
+                failures.append((name, str(exc)))
+                print(f'[UNAVAILABLE] {name}: {exc}', flush=True)
+    return failures
+
+
+def start_legacy_stack(legacy):
+    # Publish immutable, verified files before the legacy launcher's normal
+    # cleanup; this never overwrites the cluster's original files.
+    from scripts.remote_llm_deploy import prepare_remote_scripts
+    def copy_remote(local, remote):
+        subprocess.run(['scp', '-i', str(KEY), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20',
+                        str(local), f'{USER}@{LOGIN}:{remote}'],
+                       stdin=subprocess.DEVNULL, check=True, timeout=120)
+    server_rel, job_rel = prepare_remote_scripts(ROOT, ssh, copy_remote)
+    legacy_env = os.environ.copy()
+    legacy_env['STREAMTUTOR_REMOTE_SERVER'] = server_rel
+    legacy_env['STREAMTUTOR_REMOTE_JOB'] = job_rel
+    print('Starting your existing full-stack script. Its normal cleanup and job submission will run.', flush=True)
+    subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(legacy)],
+                   cwd=str(ROOT), env=legacy_env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--reuse-stack', action='store_true', help='Do not run the existing full-stack startup script')
+    parser.add_argument('--reuse-stack', action='store_true', help='Skip full-stack cleanup; submit missing thinking jobs if needed')
     parser.add_argument('--gemma-remote-port', type=int, default=8005)
     parser.add_argument('--bonsai-remote-port', type=int, default=18086)
     parser.add_argument('--gemma26-remote-port', type=int, default=18087)
@@ -202,11 +275,11 @@ def main():
     print('=== StreamTutor full startup: five tutor models + one judge ===', flush=True)
     print('Phase 1 starts Llama 3, Gemma 4 26B, Qwen 3.5 and the FARE judge.', flush=True)
     print('Phase 2 starts or reuses four thinking-capable servers.', flush=True)
+    print('Each thinking model is connected independently when ready.', flush=True)
     print('Gemma 26B and Qwen use additional GPU jobs; legacy servers are left running.', flush=True)
     print('The older script reports only Phase 1; Phase 2 is shown separately below.', flush=True)
     if not args.reuse_stack:
-        print('Starting your existing full-stack script. Its normal cleanup and job submission will run.', flush=True)
-        subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(legacy)], cwd=str(ROOT), check=True)
+        start_legacy_stack(legacy)
     print('\n=== Phase 2: thinking-model jobs and tunnels ===', flush=True)
     # Version the upload by its hash to avoid overwriting an existing remote script.
     import hashlib
@@ -223,40 +296,19 @@ def main():
         ('llmtutor_e4b', 'gemma4_e4b_thinking', 8005, args.gemma_remote_port),
         ('llmtutor_bonsai2', 'bonsai2_9b_thinking', 8006, args.bonsai_remote_port),
     ]
-    pending = [(name, key, local, remote, ensure_job(name, key, remote, remote_script)) for name, key, local, remote in models]
-    forwards = []
-    for name, key, local, remote, jobid in pending:
-        node = wait_node(name, jobid, args.wait_seconds)
-        # Validate the server on the assigned node and configured remote port,
-        # even for a reused Slurm job. A running job alone is not readiness.
-        wait_remote_model(name, jobid, node, remote, key)
-        if healthy(local):
-            verify_model_identity(key, local_models(local))
-            print(f'{name}: localhost:{local} reports the expected model; reusing endpoint.', flush=True)
-            print('  The endpoint check does not prove which job owns the existing tunnel.', flush=True)
-        elif not port_free(local):
-            raise RuntimeError(f'Local port {local} is occupied but not healthy. Close its existing tunnel and retry.')
-        else:
-            forwards += ['-L', f'127.0.0.1:{local}:{node}:{remote}']
-    if forwards:
-        command = ['ssh', '-i', str(KEY), '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
-                   '-o', 'ServerAliveInterval=30', '-N', *forwards, f'{USER}@{LOGIN}']
-        tunnel = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_CONSOLE)
-    else:
-        tunnel = None
-    deadline = time.monotonic() + 300
-    while time.monotonic() < deadline:
-        if all(healthy(item[2]) for item in pending):
-            for name, key, local, remote, jobid in pending:
-                verify_model_identity(key, local_models(local))
-                print(f'{name}: localhost:{local} reports the expected model.', flush=True)
-            print_service_summary()
-            print('Thinking model endpoints are healthy. Open http://localhost:3000', flush=True)
-            return
-        if tunnel is not None and tunnel.poll() is not None:
-            raise RuntimeError('SSH tunnel exited; check the tunnel window for errors')
-        time.sleep(5)
-    raise TimeoutError('Thinking model endpoints did not become healthy. Check their Slurm logs and remote ports.')
+    pending = []
+    failures = []
+    for name, key, local, remote in models:
+        try:
+            pending.append((name, key, local, remote, ensure_job(name, key, remote, remote_script)))
+        except (OSError, RuntimeError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
+            failures.append((name, str(exc)))
+            print(f'[UNAVAILABLE] {name}: {exc}', flush=True)
+    failures.extend(connect_thinking_models(pending, args.wait_seconds))
+    print_service_summary()
+    if failures:
+        raise RuntimeError('Some thinking models are unavailable; ready model tunnels remain running. See [UNAVAILABLE] messages above.')
+    print('Thinking model endpoints are healthy. Open http://localhost:3000', flush=True)
 
 
 if __name__ == '__main__':

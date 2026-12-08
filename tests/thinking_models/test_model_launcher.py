@@ -1,10 +1,64 @@
 import unittest
+import threading
 from unittest.mock import patch
 
 from scripts import start_all_models as launcher
 
 
 class LauncherTests(unittest.TestCase):
+    def test_ready_server_connects_while_another_job_is_pending(self):
+        started = threading.Event()
+        release = threading.Event()
+        state = {'listening': False}
+        result = []
+
+        def wait_node(name, *_):
+            if name == 'pending':
+                release.wait(timeout=3)
+                raise TimeoutError('waiting for resources')
+            return 'gpu08'
+
+        class FakeTunnel:
+            def poll(self): return None
+            def terminate(self): raise AssertionError('ready tunnel should not be stopped')
+
+        def start_tunnel(command, **_kwargs):
+            self.assertIn('127.0.0.1:8007:gpu08:18087', command)
+            state['listening'] = True
+            started.set()
+            return FakeTunnel()
+
+        pending = [('ready', 'gemma4_26b_q3', 8007, 18087, '1'),
+                   ('pending', 'bonsai2_9b_thinking', 8006, 18086, '2')]
+        payload = {'data': [{'id': '/models/gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf'}]}
+        with patch.object(launcher, 'wait_node', side_effect=wait_node), \
+             patch.object(launcher, 'wait_remote_model'), \
+             patch.object(launcher, 'healthy', side_effect=lambda _port: state['listening']), \
+             patch.object(launcher, 'port_free', return_value=True), \
+             patch.object(launcher, 'local_models', return_value=payload), \
+             patch.object(launcher.subprocess, 'Popen', side_effect=start_tunnel):
+            worker = threading.Thread(target=lambda: result.extend(launcher.connect_thinking_models(pending, 1)))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(timeout=2), 'ready tunnel was blocked by the pending job')
+                self.assertTrue(worker.is_alive(), 'pending job should not have completed yet')
+            finally:
+                release.set()
+                worker.join(timeout=3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0][0], 'pending')
+
+    def test_existing_unhealthy_port_is_never_killed(self):
+        with patch.object(launcher, 'wait_node', return_value='gpu08'), \
+             patch.object(launcher, 'wait_remote_model'), \
+             patch.object(launcher, 'healthy', return_value=False), \
+             patch.object(launcher, 'port_free', return_value=False), \
+             patch.object(launcher.subprocess, 'Popen') as spawn:
+            with self.assertRaisesRegex(RuntimeError, 'occupied but not healthy'):
+                launcher.connect_thinking_model('gemma', 'gemma4_26b_q3', 8007, 18087, '1', 1)
+            spawn.assert_not_called()
+
     @patch.object(launcher.subprocess, 'run')
     def test_ssh_is_noninteractive_and_has_timeout(self, run):
         run.return_value.stdout = 'ok\n'

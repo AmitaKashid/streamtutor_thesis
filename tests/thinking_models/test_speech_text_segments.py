@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest.mock import Mock
 import numpy as np
 from app.word_alignment import WordAlignmentError
+from llm.llmcli.providers.base import GenerationLengthLimitError
+from llm.llmcli.common.prosody_chunker import ProsodyChunker, ProsodyChunkerConfig
 
 from test_pipeline_failure import load_pipeline
 
@@ -63,7 +65,7 @@ class ChunkedTTS:
         return [1], 24000
 
 
-def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False):
+def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False, caption_mode=None, args_overrides=None, evaluation_sink=None):
     run = load_pipeline()
     run.__globals__.update({
         'Timer': FakeTimer,
@@ -72,6 +74,8 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
         'torch_to_np_tc': lambda wav: wav,
         'np': np,
     })
+    if chunker is ProsodyChunker:
+        run.__globals__['ProsodyChunkerConfig'] = ProsodyChunkerConfig
     playback = Mock()
     playback.interrupted = threading.Event()
     if llm is None:
@@ -83,8 +87,11 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
         chunk_first=80, chunk_mid=100, chunk_later=200, chunk_wait=1,
         browser_audio=True, voice_prompt=None,
         stream_audio_immediately=immediate,
+        audio_cpp_captions=caption_mode,
         conversation_context=conversation_memory is not None,
     )
+    for key, value in (args_overrides or {}).items():
+        setattr(args, key, value)
     events = []
 
     def emit(event):
@@ -97,7 +104,8 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
     try:
         run(transcript='test question', stt_time=0, total_timer=FakeTimer(), llm=llm,
             tts_engine=tts, retriever=None, args=args, playback=playback,
-            pipeline_active=active, judge=None, evaluation_turn_id='turn-1', event_cb=emit,
+            pipeline_active=active, judge=None, evaluation_sink=evaluation_sink,
+            evaluation_turn_id='turn-1', event_cb=emit,
             word_aligner=word_aligner, streaming_caption_model=streaming_caption_model,
             conversation_memory=conversation_memory, defer_browser_memory=defer_browser_memory)
     except Exception as exc:
@@ -107,6 +115,117 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
 
 
 class SpeechTextSegmentsTest(unittest.TestCase):
+    def test_length_limit_finishes_queued_speech_and_marks_evaluation_incomplete(self):
+        class LimitedProvider:
+            def stream(self, _prompt):
+                yield 'First.'
+                yield 'tail'
+                raise GenerationLengthLimitError('Remote model generation ended: length')
+        tts = StreamingTTS()
+        offered = []
+        events = run_pipeline('stream-input', tts, llm=LimitedProvider(), immediate=True,
+                              evaluation_sink=lambda candidate, status: offered.append((candidate, status)))
+        event_types = [event['type'] for event in events]
+        self.assertIn('generation_truncated', event_types)
+        self.assertIn('audio_done', event_types)
+        self.assertNotIn('audio_stop', event_types)
+        self.assertEqual([request[0].strip() for request in tts.requests], ['First.', 'Final tail.'])
+        self.assertEqual(len(offered), 1)
+        self.assertFalse(offered[0][0].generation_completed)
+        self.assertEqual(offered[0][1], 'truncated')
+
+    def test_length_limit_finishes_text_only_turn_as_partial(self):
+        class LimitedProvider:
+            def stream(self, _prompt):
+                yield 'Partial answer.'
+                raise GenerationLengthLimitError('Remote model generation ended: length')
+        events = run_pipeline('stream-input', None, enabled=False, llm=LimitedProvider())
+        self.assertEqual(next(event['text'] for event in events if event['type'] == 'text_complete'), 'Partial answer.')
+        self.assertIn('generation_truncated', [event['type'] for event in events])
+        self.assertNotIn('text_interrupted', [event['type'] for event in events])
+
+    def test_buffered_qwen_uses_shorter_complete_phrases_without_losing_words(self):
+        class BufferedQwen(StreamingTTS):
+            buffer_segment_playback = True
+        text = ('A decision tree learns rules from examples. ' + ' '.join(['feature'] * 80) + '.')
+        tts = BufferedQwen()
+        run_pipeline('stream-input', tts, pieces=[text], chunker=ProsodyChunker,
+                     args_overrides={'tts_backend': 'qwen3'})
+        phrases = [request[0].strip() for request in tts.requests if request and request[0].strip()]
+        self.assertEqual(' '.join(phrases), text)
+        self.assertGreater(len(phrases), 3)
+        self.assertLessEqual(max(map(len, phrases)), 118)  # may exceed a limit by one whole word
+
+    def test_unbuffered_qwen_keeps_the_existing_phrase_profile(self):
+        class UnbufferedQwen(StreamingTTS):
+            buffer_segment_playback = False
+        text = 'A decision tree learns rules from examples. ' + ' '.join(['feature'] * 80) + '.'
+        tts = UnbufferedQwen()
+        run_pipeline('stream-input', tts, pieces=[text], chunker=ProsodyChunker,
+                     args_overrides={'tts_backend': 'qwen3'})
+        phrases = [request[0].strip() for request in tts.requests if request and request[0].strip()]
+        self.assertEqual(' '.join(phrases), text)
+        self.assertGreater(max(map(len, phrases)), 118)
+
+    def test_slow_models_begin_with_a_short_complete_sentence(self):
+        class BufferedTTS(StreamingTTS):
+            buffer_segment_playback = True
+        text = 'It splits observations. The next sentence adds more detail about this idea.'
+        for model in ('chatterbox', 'chatterbox_stream', 'voxtral'):
+            with self.subTest(model=model):
+                tts = BufferedTTS()
+                run_pipeline('stream-input', tts, pieces=[text], chunker=ProsodyChunker,
+                             args_overrides={'tts_backend': model})
+                phrases = [request[0].strip() for request in tts.requests if request]
+                self.assertEqual(phrases[0], 'It splits observations.')
+                self.assertEqual(' '.join(phrases), text)
+
+    def test_tts_wall_time_excludes_waiting_for_the_first_llm_token(self):
+        class DelayedLLM:
+            def stream(self, _prompt):
+                time.sleep(.25)
+                yield 'First sentence.'
+        events = run_pipeline('stream-input', StreamingTTS(), llm=DelayedLLM(), immediate=True)
+        metrics = [event['data'] for event in events if event['type'] == 'metrics' and 'ttsTotal' in event.get('data', {})][-1]
+        self.assertGreaterEqual(metrics['llmTotal'], .2)
+        self.assertLess(metrics['ttsTotal'], .15)
+
+    def test_acoustic_word_events_are_emitted_for_buffered_cpu_audio(self):
+        aligned = threading.Event()
+        class Tracker:
+            def __init__(self, text): self.text = text
+            def update(self, *_args, **_kwargs):
+                return [{'text': self.text, 'start': 0., 'end': .4}]
+        class Model:
+            def start(self, text): return Tracker(text)
+        class BufferedTTS:
+            buffer_segment_playback = True
+            def supports_streaming_input(self): return True
+            def stream_text(self, _events, **_kwargs):
+                yield np.zeros((6000, 1), dtype=np.float32), 24000
+                yield np.zeros((6000, 1), dtype=np.float32), 24000
+        def observe(event, _playback):
+            if event['type'] == 'audio_words': aligned.set()
+        events = run_pipeline('stream-input', BufferedTTS(), pieces=['Hello world.'],
+                              immediate=True, caption_mode='acoustic',
+                              streaming_caption_model=Model(), callback=observe)
+        self.assertTrue(aligned.wait(2), 'word alignment did not finish')
+        start = next(event for event in events if event['type'] == 'audio_segment_start')
+        self.assertEqual((start['caption_mode'], start['buffer_until_complete']), ('acoustic', True))
+        self.assertEqual(next(event for event in events if event['type'] == 'audio_words')['words'][0]['text'], 'Hello world. ')
+
+    def test_cpu_buffer_flag_and_missing_aligner_preserve_audio_and_safe_text_order(self):
+        class BufferedTTS(StreamingTTS):
+            buffer_segment_playback = True
+        events = run_pipeline('stream-input', BufferedTTS(), pieces=['Hello.'],
+                              immediate=True, caption_mode='acoustic')
+        start = next(event for event in events if event['type'] == 'audio_segment_start')
+        self.assertTrue(start['buffer_until_complete'])
+        self.assertEqual(start['caption_mode'], 'acoustic')
+        self.assertEqual(sum(event['type'] == 'alignment_warning' for event in events), 1)
+        self.assertEqual(sum(event['type'] == 'audio_chunk' for event in events), 2)
+        self.assertIn('audio_segment_end', [event['type'] for event in events])
+
     def test_browser_console_does_not_print_answer_before_speech(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -208,12 +327,43 @@ class SpeechTextSegmentsTest(unittest.TestCase):
             'STT_BACKEND_NAME': 'faster-whisper', 'ENABLE_RAG': False,
             'QWEN3_TTS_SPEAKER': 'Aiden', 'QWEN3_TTS_SPEAKERS': ['Aiden'],
             'QWEN3_TTS_LANGUAGE': 'en', 'QWEN3_TTS_LANGUAGES': ['en'],
+            'speech_models': lambda: {key: None for key in ('kokoro', 'chatterbox', 'chatterbox_stream', 'qwen3', 'voxtral')},
         }
         exec(compile(ast.fix_missing_locations(module), '<web-config>', 'exec'), env)
-        for backend, mode in [('kokoro', 'stream-chunked'), ('chatterbox', 'stream-chunked'),
-                              ('chatterbox_stream', 'stream-input'), ('qwen3', 'stream-input')]:
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=True):
+            for name in ('kokoro', 'chatterbox', 'chatterbox_stream', 'qwen3', 'voxtral'):
+                self.assertEqual(env['build_pipeline_args']({'tts_backend': name}).audio_cpp_captions, 'acoustic')
+        for backend, mode in [('kokoro', 'stream-input'), ('chatterbox', 'stream-input'),
+                              ('chatterbox_stream', 'stream-input'), ('qwen3', 'stream-input'),
+                              ('voxtral', 'stream-input')]:
             with self.subTest(backend=backend):
                 self.assertEqual(env['build_pipeline_args']({'tts_backend': backend}).mode, mode)
+
+        for caption_mode, immediate in [('segment', True), ('acoustic', True), ('whisper', False)]:
+            with self.subTest(caption_mode=caption_mode), patch.dict(os.environ, {'AUDIOCPP_CAPTIONS': caption_mode}):
+                result = env['build_pipeline_args']({'tts_backend': 'kokoro'})
+                self.assertEqual(result.stream_audio_immediately, immediate)
+                self.assertEqual(result.audio_cpp_captions, caption_mode)
+        with self.assertRaisesRegex(ValueError, 'Unknown TTS model'):
+            env['build_pipeline_args']({'tts_backend': 'audio_cpp'})
+
+    def test_configuration_error_is_reported_without_closing_websocket(self):
+        import asyncio
+        source = (Path(__file__).resolve().parents[2] / 'frontend_api.py').read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
+                        and node.name == 'apply_config_or_report')
+        env = {}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+                     '<config-error>', 'exec'), env)
+        messages = []
+        async def send(value): messages.append(value)
+        def fail(_): raise RuntimeError('audio.cpp is offline')
+        self.assertFalse(asyncio.run(env['apply_config_or_report']({}, fail, send)))
+        self.assertEqual(messages[0]['type'], 'error')
+        self.assertIn('audio.cpp is offline', messages[0]['message'])
+        self.assertTrue(asyncio.run(env['apply_config_or_report']({}, lambda _: None, send)))
 
     def test_streaming_tts_tags_only_first_audio_packet_for_each_segment(self):
         tts = StreamingTTS()
