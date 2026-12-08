@@ -307,6 +307,30 @@ class AudioCppEngineTest(unittest.TestCase):
         self.assertEqual(self.server.requests[-1]['model'], 'streamtutor-qwen3')
         self.assertEqual(self.server.requests[-1]['voice'], 'Ryan')
 
+    def test_breeze_stream_uses_the_common_adapter_and_emits_audio(self):
+        self.server.entry = {"id": "streamtutor-breeze2", "family": "breeze_tts",
+                             "task": "tts", "mode": "streaming"}
+        with patch.dict('os.environ', {'AUDIOCPP_BREEZE2_BASE_URL': self.cfg.base_url}):
+            engine = build_audio_cpp_engine('breeze2')
+            engine.load()
+            chunks = list(engine.stream_text([StreamingTextChunk('Hello.', flush=True)]))
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0][1], 24000)
+        request = self.server.requests[-1]
+        self.assertEqual(request['model'], 'streamtutor-breeze2')
+        self.assertEqual(request['stream_format'], 'sse')
+        self.assertEqual(request['response_format'], 'pcm')
+        self.assertIn('instruct', request['options'])
+        self.assertNotIn('voice', request)
+        self.server.mode = 'slow_between'
+        self.server.sent_all.clear()
+        delivered_before_done = []
+        events = run_pipeline('stream-input', engine, pieces=['Hello.'], immediate=True,
+                              callback=lambda event, _playback: delivered_before_done.append(
+                                  not self.server.sent_all.is_set()) if event['type'] == 'audio_chunk' else None)
+        self.assertIn('audio_chunk', [event['type'] for event in events])
+        self.assertTrue(delivered_before_done[0])
+
     def test_request_voice_does_not_mutate_cached_engine(self):
         first = self.engine.with_voice("Ryan", "en")
         second = self.engine.with_voice("Vivian", "de")

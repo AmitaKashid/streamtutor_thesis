@@ -17,6 +17,7 @@ package, and a verified catalog/configuration entry.
 | Chatterbox Stream (segments) | `streamtutor-chatterbox` | offline WAV per text segment |
 | Voxtral | `streamtutor-voxtral` | streaming |
 | Qwen3 TTS | `streamtutor-qwen3` | streaming |
+| BreezeTTS 2 | `streamtutor-breeze2` | streaming |
 
 The pipeline consumes incremental output from the selected LLM, buffers it
 into short, word-safe phrases, and sends each phrase to the selected audio.cpp
@@ -45,17 +46,35 @@ selection may still pay model load and inference costs. Set
 The generated preparation audio is not played, stored in the conversation, or
 submitted to the judge.
 
-The launcher can be started from the project root on Windows:
-
-```bat
-.venv\Scripts\python.exe scripts\start_streamtutor_resume.py
-```
+On Windows, start the installed stack by double-clicking `Start_StreamTutor.cmd`
+in the project root. It runs `scripts/start_streamtutor_resume.py` with the
+project environment; the main window and its service windows must remain open.
 
 It reuses current cluster jobs, submits only missing jobs, and connects them
 independently. The API can start while FARE is queued; eligible delivered
 evaluations remain in the local bounded spool until FARE is ready. Stop an older
 launcher before starting it; keep the service windows open. These Windows and
 cluster processes require an end-to-end test in the target environment.
+
+## BreezeTTS 2
+
+The launcher provisions the official audio.cpp Q4_0 package (3.79 GB) in the
+background, checks its pinned SHA-256, and starts a separate CPU audio.cpp
+instance on localhost port 8099. Existing CPU and CUDA server configurations,
+weights, running processes, and Slurm jobs are not replaced. A failed or
+interrupted download can be retried by restarting the launcher. Breeze may
+appear unavailable until the server is ready; refresh the page after the
+launcher reports `[BREEZE] Registered on CPU`. Registration and `/health` are
+not proof that the model loads, sounds correct, or runs fast enough.
+
+The laptop's previously observed free GPU memory was below the model file's
+size, so this configuration does not automatically put Breeze on CUDA. CPU
+inference may be slow and needs measured first-audio latency and real-time
+factor on the target machine. The selected model accepts complete short text
+phrases and streams audio for each phrase; it does not consume LLM tokens
+individually. Instruction-only voice design may vary between phrase requests.
+The model weights and self-hosted output use the [BreezeBlue Research and
+Non-Commercial License](https://huggingface.co/BreezeBlue/Breeze-TTS-2).
 
 If the older supervisor is already running and only the API is missing,
 `scripts/start_streamtutor_resume.py --api-only` starts that API with the same

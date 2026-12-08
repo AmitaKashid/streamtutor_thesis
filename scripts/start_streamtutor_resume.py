@@ -24,6 +24,8 @@ import urllib.request
 
 ROOT = Path.cwd()
 POLL_SECONDS = 12
+BREEZE_PORT = 8099
+BREEZE_URL = f"http://127.0.0.1:{BREEZE_PORT}"
 LOGGED = {}
 LOG_LOCK = threading.Lock()
 SUBMIT_LOCK = threading.Lock()
@@ -122,6 +124,7 @@ def prepare_audio_routes():
             print("[TTS] CUDA: Qwen3, Kokoro, Chatterbox; CPU: Voxtral.", flush=True)
         else:
             print("[TTS] CUDA: Qwen3; CPU: other models.", flush=True)
+        env["AUDIOCPP_BREEZE2_BASE_URL"] = BREEZE_URL
         return env
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"[TTS] CUDA setup unavailable: {exc}. Using CPU TTS for now.", flush=True)
@@ -130,8 +133,64 @@ def prepare_audio_routes():
             env.pop(f"AUDIOCPP_{model}_BASE_URL", None)
         env.update({"AUDIOCPP_BASE_URL": "http://127.0.0.1:8097",
                     "AUDIOCPP_CAPTIONS": "acoustic", "AUDIOCPP_PLAYBACK_BUFFER": "auto",
-                    "AUDIOCPP_IDLE_TIMEOUT_S": "900"})
+                    "AUDIOCPP_IDLE_TIMEOUT_S": "900", "AUDIOCPP_BREEZE2_BASE_URL": BREEZE_URL})
         return env
+
+
+def breeze_server_ready():
+    """Only reuse a CPU audio.cpp server with the expected Breeze registration."""
+    health = json_at(BREEZE_PORT)
+    if health.get("status") != "ok" or health.get("backend") != "cpu":
+        return False
+    entries = json_at(BREEZE_PORT, "/v1/models").get("data", [])
+    if not isinstance(entries, list):
+        return False
+    return any(isinstance(entry, dict)
+               and (entry.get("id"), entry.get("family"), entry.get("task"), entry.get("mode"))
+               == ("streamtutor-breeze2", "breeze_tts", "tts", "streaming")
+               for entry in entries)
+
+
+def prepare_breeze_server(env):
+    """Install Breeze in the background without delaying the rest of the stack."""
+    from scripts.setup_audio_cpp_breeze import prepare
+
+    def reusable():
+        try:
+            return breeze_server_ready()
+        except (OSError, ValueError, TypeError, AttributeError, urllib.error.URLError):
+            return False
+
+    try:
+        if not is_free(BREEZE_PORT):
+            if reusable():
+                print("[BREEZE] Reusing the configured CPU speech server on port 8099.", flush=True)
+            else:
+                print("[BREEZE] Port 8099 is occupied by another or unready service; nothing was stopped.", flush=True)
+            return
+        print("[BREEZE] Preparing the 3.79 GB research/non-commercial model in the background.", flush=True)
+        config = prepare(Path.home() / "audio-cpp-streamtutor")
+        # Recheck after the potentially long download; never replace a listener.
+        if not is_free(BREEZE_PORT):
+            if reusable():
+                print("[BREEZE] Reusing the configured CPU speech server on port 8099.", flush=True)
+            else:
+                print("[BREEZE] Port 8099 became occupied during setup; nothing was stopped.", flush=True)
+            return
+        script = ROOT / "scripts" / "start_audio_cpp_windows.ps1"
+        new_window(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                    "-ConfigPath", str(config)], env=env)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if reusable():
+                print("[BREEZE] Registered on CPU. Refresh the browser to see BreezeTTS 2; "
+                      "model loading and synthesis still need a real test.", flush=True)
+                return
+            time.sleep(0.5)
+        print("[BREEZE] The server did not become ready; check its window for errors.", flush=True)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"[BREEZE] Setup failed: {exc}. Other services can still be used. "
+              "Relaunch to retry.", file=sys.stderr, flush=True)
 
 
 def read_job(cluster, job_id):
@@ -338,6 +397,7 @@ def main():
     print("[RESUME] The thinking-model launcher may also submit missing thinking jobs.", flush=True)
     env = prepare_audio_routes()
     start_local_services(env)
+    threading.Thread(target=prepare_breeze_server, args=(env,), daemon=True).start()
     for spec in LEGACY:
         threading.Thread(target=watch_legacy, args=(cluster, spec), daemon=True).start()
     threading.Thread(target=watch_judge_and_start_api, args=(env,), daemon=True).start()
