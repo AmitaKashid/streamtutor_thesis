@@ -52,14 +52,18 @@ class DeliveryCoordinator:
             self._pending[candidate.turn_id]=candidate
             return True
 
-    def acknowledge(self, turn_id: str, *, delivered: bool) -> list[tuple[str,str]]:
+    def acknowledge(self, turn_id: str, *, delivered: bool,
+                    generation_failed: bool = False) -> list[tuple[str,str]]:
+        if delivered and generation_failed:
+            raise ValueError('A failed generation cannot be marked delivered')
         with self._lock:
             if turn_id in self._resolved or turn_id not in self._pending:
                 return []
             c=self._pending.pop(turn_id)
             self._resolved.add(turn_id)
-        outcome=TurnOutcome.DELIVERED if delivered and c.generation_completed else (
-            TurnOutcome.INTERRUPTED if not delivered else TurnOutcome.GENERATION_FAILED)
+        outcome = (TurnOutcome.GENERATION_FAILED if generation_failed else
+                   TurnOutcome.DELIVERED if delivered and c.generation_completed else
+                   TurnOutcome.INTERRUPTED if not delivered else TurnOutcome.GENERATION_FAILED)
         evidence=() if not c.rag_context.strip() else (
             Evidence('rag-context-snapshot',digest_text(c.rag_context),c.rag_context,1),)
         results=[]

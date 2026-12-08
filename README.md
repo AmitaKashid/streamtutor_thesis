@@ -135,12 +135,15 @@ Stopping audio and stopping inference are distinct events. Cancellation is coope
 | Generation | Local GGUF inference through llama-cpp-python; registered Llama 3 and Qwen configurations |
 | Retrieval | Optional course-context retrieval with configurable configuration file and top-k |
 | Teaching | Socratic, adaptive, inquiry, and collaborative prompt selections |
-| Synthesis | Chatterbox, HTTP streaming Chatterbox, and Kokoro backend selections |
+| Synthesis | Catalog-selected speech models served through a common audio.cpp adapter |
 | Playback | Bounded audio queue, playback callbacks, crossfading, and interruption controls |
 | Evaluation | Optional separate judge model; asynchronous evaluation calls with context and run metadata |
 | Instrumentation | STT, retrieval, generation, synthesis, and first-audio timing outputs |
 
 Backend selections and evaluation hooks indicate integration support, not equivalent performance or validated effectiveness across configurations.
+
+For setup, supported model switching, caption behavior, and format checks for
+model setup and audio.cpp routing, see [audio.cpp integration](docs/audio-cpp-integration.md).
 
 ## Execution modes
 
@@ -175,7 +178,7 @@ python "$VOICE_ENTRYPOINT" \
   --input sample.wav \
   --llm_model llama3_8b_q4 \
   --mode batch \
-  --tts_backend chatterbox \
+  --tts_backend kokoro \
   --rag --rag_config configs/retrieval.yaml --rag_top_k 2 \
   --judge_model llama3_8b_q5 \
   --teaching_style socratic \

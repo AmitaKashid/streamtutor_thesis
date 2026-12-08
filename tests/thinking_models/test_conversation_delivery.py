@@ -37,6 +37,16 @@ class ConversationDeliveryTests(unittest.TestCase):
         self.delivery.finish('one', delivered=False)  # duplicate is harmless
         self.assertEqual(self.memory.snapshot(), [{'user':'Question?', 'assistant':'Answer.'}])
 
+    def test_delivered_truncated_turn_is_labelled_in_history(self):
+        self.delivery.start('one', 'Question?', True)
+        self.delivery.expect('one', 'Partial answer. ')
+        self.delivery.mark_truncated('one')
+        self.delivery.progress('one', 'Partial answer. ')
+        self.delivery.finish('one', delivered=True)
+        answer = self.memory.snapshot()[0]['assistant']
+        self.assertIn('generation limit', answer)
+        self.assertIn('Partial answer.', answer)
+
     def test_untrusted_duplicate_late_and_wrong_turn_progress_is_rejected(self):
         self.delivery.start('one', 'Question?', True)
         self.delivery.expect('one', 'First second. ')

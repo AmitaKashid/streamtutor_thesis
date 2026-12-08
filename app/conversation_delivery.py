@@ -21,8 +21,14 @@ class ConversationDelivery:
         with self.lock:
             self.turns[turn_id] = {
                 'user': user_text, 'remember': remember,
-                'expected': '', 'displayed': '',
+                'expected': '', 'displayed': '', 'truncated': False,
             }
+
+    def mark_truncated(self, turn_id):
+        with self.lock:
+            turn = self.turns.get(turn_id)
+            if turn is not None:
+                turn['truncated'] = True
 
     def expect(self, turn_id, text):
         if not isinstance(text, str) or not text:
@@ -73,6 +79,8 @@ class ConversationDelivery:
                 answer = '[The assistant reply ended before any text was displayed.]'
             elif not delivered or shown != turn['expected'].strip():
                 answer = '[The assistant reply was interrupted or only partially displayed. Text displayed:]\n' + shown
+            elif turn['truncated']:
+                answer = '[The assistant response reached its generation limit. Partial text:]\n' + shown
             else:
                 answer = shown
             self.memory.add_turn(user_text=turn['user'], assistant_text=answer)

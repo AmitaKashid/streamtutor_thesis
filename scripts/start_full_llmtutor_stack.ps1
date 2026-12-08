@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 # Starts:
 #   1) Remote Gemma + Llama + Qwen + Judge Slurm jobs
 #   2) SSH tunnel for local ports 8000/8002/8003/8004
-#   3) Qwen streaming TTS server on 8094
+#   3) audio.cpp TTS server on 8097
 #   4) Mega-ASR STT server on 8095
 #   5) Parakeet STT server on 8096
 #   6) frontend_api on 8001
@@ -18,7 +18,6 @@ $SshKey = "C:/Users/shaik/.ssh/llmtutor_ed25519"
 
 $RemoteProject = "~/llmtutor"
 $LocalProject = "C:\Users\shaik\Desktop\llmtutor"
-$QwenRuntime = Join-Path $LocalProject "qwen_stream_runtime"
 $MegaASRRuntime = Join-Path $LocalProject "mega_asr_runtime"
 $ParakeetRuntime = Join-Path $LocalProject "parakeet_runtime"
 $FrontendDir = Join-Path $LocalProject "frontend"
@@ -28,6 +27,10 @@ $GemmaPort = 8002
 
 $LlamaModel = "llama3_8b_q4"
 $LlamaPort = 8000
+# Applied only to a newly submitted Llama job. The larger context is paired
+# with the larger output cap so longer RAG prompts still have generation room.
+$LlamaContextTokens = 4096
+$LlamaMaxNewTokens = 768
 
 $QwenLlmModel = "qwen3_5_9b_q6"
 $QwenLlmPort = 8003
@@ -36,7 +39,9 @@ $JudgeModel = "fare_20b_q4"
 $JudgePort = 8004
 
 $FrontendApiPort = 8001
-$QwenStreamPort = 8094
+$AudioCppPort = 8097
+$AudioCppStarter = Join-Path $LocalProject "scripts\start_audio_cpp_windows.ps1"
+$AudioCppInstall = Join-Path $env:USERPROFILE "audio-cpp-streamtutor"
 $MegaASRPort = 8095
 $ParakeetPort = 8096
 $FrontendPort = 3000
@@ -47,7 +52,16 @@ $QwenRegistryFile = Join-Path $LocalProject "llm\llmcli\models\qwen_gguf.py"
 $GlmRegistryFile = Join-Path $LocalProject "llm\llmcli\models\glm_gguf.py"
 $LlamaCppProviderFile = Join-Path $LocalProject "llm\llmcli\providers\llamacpp.py"
 $RemoteLlmServerFile = Join-Path $LocalProject "app\remote_llm_server.py"
-$QwenPython = Join-Path $QwenRuntime ".venv\Scripts\python.exe"
+$RemoteLlmServerRel = "app/remote_llm_server.py"
+$RemoteModelJobRel = "scripts/run_remote_model.sbatch"
+if ($env:STREAMTUTOR_REMOTE_SERVER -or $env:STREAMTUTOR_REMOTE_JOB) {
+    if ($env:STREAMTUTOR_REMOTE_SERVER -notmatch '^app/remote_llm_server_[0-9a-f]{12}\.py$' -or
+        $env:STREAMTUTOR_REMOTE_JOB -notmatch '^scripts/run_remote_model_[0-9a-f]{12}\.sbatch$') {
+        throw "Invalid versioned cluster script paths."
+    }
+    $RemoteLlmServerRel = $env:STREAMTUTOR_REMOTE_SERVER
+    $RemoteModelJobRel = $env:STREAMTUTOR_REMOTE_JOB
+}
 $MegaASRPython = Join-Path $MegaASRRuntime ".venv\Scripts\python.exe"
 $ParakeetPython = Join-Path $ParakeetRuntime ".venv\Scripts\python.exe"
 
@@ -149,14 +163,19 @@ function Submit-RemoteModelJob(
 ) {
     Write-Host "Submitting $Label job..."
 
-    $sbatchOptions = "--parsable --job-name=$JobName"
+    $sbatchOptions = "--parsable --job-name=$JobName --export=ALL"
 
     if ($Partition) {
         $sbatchOptions += " --partition=$Partition"
     }
 
+    $runtimeArgs = ""
+    if ($Model -eq $LlamaModel) {
+        $runtimeArgs = " --n-ctx $LlamaContextTokens --max-new-tokens $LlamaMaxNewTokens"
+        Write-Host "Llama limits for this new job: context=$LlamaContextTokens, max_new_tokens=$LlamaMaxNewTokens"
+    }
     $output = Invoke-ClusterSSH `
-        "cd $RemoteProject && sbatch $sbatchOptions scripts/run_remote_model.sbatch $Model $Port"
+        "cd $RemoteProject && STREAMTUTOR_REMOTE_SERVER=$RemoteLlmServerRel sbatch $sbatchOptions $RemoteModelJobRel $Model $Port$runtimeArgs"
 
     $exitCode = $LASTEXITCODE
 
@@ -283,64 +302,30 @@ function Ensure-PythonPackage($PythonExe, $ImportName, $PipArgs, $Label) {
     }
 }
 
-function Test-QwenWebSocket($TimeoutSeconds = 180) {
-    Write-Host "Testing Qwen WebSocket stream endpoint..."
-
-    $testScript = @"
-import json
-import websocket
-
-ws = websocket.create_connection('ws://127.0.0.1:$QwenStreamPort/stream', timeout=20)
-ws.send(json.dumps({
-    'type': 'synthesize',
-    'text': 'Hello, this is a quick Qwen streaming test.',
-    'speaker': 'Aiden',
-    'language': 'en',
-    'chunk_size': 4,
-}))
-msg1 = ws.recv()
-msg2 = ws.recv()
-ws.close()
-print(msg1[:160])
-print(msg2[:160])
-if 'audio_start' not in msg1 or 'audio_chunk' not in msg2:
-    raise SystemExit('Qwen WebSocket did not return audio_start followed by audio_chunk')
-"@
-
-    $tmp = Join-Path $env:TEMP "llmtutor_qwen_ws_test.py"
-    Set-Content -Path $tmp -Value $testScript -Encoding UTF8
-
-    $start = Get-Date
-    while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSeconds) {
-        & $QwenPython $tmp
-        if ($LASTEXITCODE -eq 0) {
-            Remove-Item $tmp -ErrorAction SilentlyContinue
-            Write-Host "Qwen WebSocket OK."
-            return
-        }
-        Start-Sleep -Seconds 5
-    }
-
-    Remove-Item $tmp -ErrorAction SilentlyContinue
-    throw "Qwen WebSocket test failed at ws://127.0.0.1:$QwenStreamPort/stream"
-}
-
 Write-Host "======================================"
 Write-Host "Starting full LLMTutor stack"
-Write-Host "Remote LLMs (Llama, Gemma, Qwen) + Judge + Qwen streaming TTS + STT + API + frontend"
+Write-Host "Remote LLMs (Llama, Gemma, Qwen) + Judge + audio.cpp TTS + STT + API + frontend"
 Write-Host "======================================"
 
 Write-Host "`n[0/14] Validating local files..."
 Assert-FileExists $SshKey "SSH key"
 Assert-FileExists $LocalProject "Local LLMTutor project"
-Assert-FileExists $QwenRuntime "Qwen streaming runtime folder"
+Assert-FileExists $AudioCppStarter "audio.cpp startup script"
+try {
+    $audioPreflightHealth = Invoke-RestMethod -Uri "http://127.0.0.1:$AudioCppPort/health" -TimeoutSec 3
+    $audioPreflightModels = Invoke-RestMethod -Uri "http://127.0.0.1:$AudioCppPort/v1/models" -TimeoutSec 3
+    $audioPreflightReady = $audioPreflightHealth.status -eq "ok" -and $null -ne $audioPreflightModels.data
+} catch { $audioPreflightReady = $false }
+if (-not $audioPreflightReady) {
+    Assert-FileExists (Join-Path $AudioCppInstall "bin\audiocpp_server.exe") "audio.cpp server (run scripts\setup_audio_cpp_windows.ps1 first)"
+    Assert-FileExists (Join-Path $AudioCppInstall "server.json") "audio.cpp server config"
+    Assert-FileExists (Join-Path $AudioCppInstall "espeak-env\Scripts\python.exe") "audio.cpp eSpeak environment"
+}
 Assert-FileExists $MegaASRRuntime "Mega-ASR runtime folder"
 Assert-FileExists $ParakeetRuntime "Parakeet runtime folder"
 Assert-FileExists $MainPython "Main Python venv"
-Assert-FileExists $QwenPython "Qwen runtime Python venv"
 Assert-FileExists $MegaASRPython "Mega-ASR runtime Python venv"
 Assert-FileExists $ParakeetPython "Parakeet runtime Python venv"
-Assert-FileExists (Join-Path $QwenRuntime "qwen_stream_server.py") "qwen_stream_server.py"
 Assert-FileExists (Join-Path $MegaASRRuntime "mega_asr_server.py") "mega_asr_server.py"
 Assert-FileExists (Join-Path $ParakeetRuntime "parakeet_service\main.py") "parakeet_service/main.py"
 Assert-FileExists (Join-Path $LocalProject "frontend_api.py") "frontend_api.py"
@@ -353,7 +338,6 @@ Assert-FileExists $RemoteLlmServerFile "Remote LLM server file"
 Write-Host "`n[1/14] Cleaning local ports..."
 Stop-Port $FrontendPort "frontend"
 Stop-Port $FrontendApiPort "frontend_api"
-Stop-Port $QwenStreamPort "Qwen streaming TTS"
 Stop-Port $MegaASRPort "Mega-ASR STT"
 Stop-Port $ParakeetPort "Parakeet STT"
 Stop-Port $LlamaPort "Llama tunnel"
@@ -362,7 +346,6 @@ Stop-Port $QwenLlmPort "Qwen LLM tunnel"
 Stop-Port $JudgePort "Judge tunnel"
 
 Write-Host "`n[2/14] Ensuring Python dependencies..."
-Ensure-PythonPackage $QwenPython "websockets" @('uvicorn[standard]', 'websockets', 'wsproto', 'websocket-client') "Qwen WebSocket server/client dependencies"
 Ensure-PythonPackage $MegaASRPython "fastapi" @('fastapi', 'uvicorn[standard]', 'soundfile', 'pydantic') "Mega-ASR API server dependencies"
 Ensure-PythonPackage $ParakeetPython "fastapi" @('fastapi', 'uvicorn[standard]', 'python-multipart', 'soundfile') "Parakeet API server dependencies"
 Ensure-PythonPackage $MainPython "websocket" @('websocket-client') "Main app websocket-client"
@@ -475,15 +458,25 @@ Test-Health "http://127.0.0.1:$LlamaPort/health" "Llama" 300
 Test-Health "http://127.0.0.1:$QwenLlmPort/health" "Qwen LLM" 300
 Test-Health "http://127.0.0.1:$JudgePort/health" "Judge" 300
 
-Write-Host "`n[10/14] Starting Qwen streaming TTS server..."
-$QwenCommand = "cd '$QwenRuntime'; .\.venv\Scripts\activate; python -m uvicorn qwen_stream_server:app --host 127.0.0.1 --port $QwenStreamPort"
-Start-Process powershell -ArgumentList @(
-    "-NoExit",
-    "-Command",
-    $QwenCommand
-)
-Test-Health "http://127.0.0.1:$QwenStreamPort/health" "Qwen streaming TTS" 900 '"mode":"streaming"'
-Test-QwenWebSocket 240
+Write-Host "`n[10/14] Starting or reusing audio.cpp TTS..."
+$audioUrl = "http://127.0.0.1:$AudioCppPort"
+$audioReady = $false
+try {
+    $health = Invoke-RestMethod -Uri "$audioUrl/health" -TimeoutSec 3
+    $models = Invoke-RestMethod -Uri "$audioUrl/v1/models" -TimeoutSec 3
+    $audioReady = $health.status -eq "ok" -and $null -ne $models.data
+} catch { }
+if (-not $audioReady) {
+    $listener = Get-NetTCPConnection -LocalPort $AudioCppPort -State Listen -ErrorAction SilentlyContinue
+    if ($listener) { throw "Port $AudioCppPort is occupied by a service that is not a healthy audio.cpp server. No process was stopped." }
+    Start-Process powershell -ArgumentList @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$AudioCppStarter`"")
+    $null = Test-Health "$audioUrl/health" "audio.cpp TTS" 120
+    try { $models = Invoke-RestMethod -Uri "$audioUrl/v1/models" -TimeoutSec 5 }
+    catch { throw "audio.cpp model listing failed at $audioUrl/v1/models" }
+    if ($null -eq $models.data) { throw "audio.cpp did not return a model list." }
+} else {
+    Write-Host "Reusing the audio.cpp server on port $AudioCppPort."
+}
 
 
 Write-Host "`n[11/14] Starting Mega-ASR STT server..."
@@ -531,7 +524,7 @@ Write-Host "  Llama              -> http://127.0.0.1:$LlamaPort/health"
 Write-Host "  Gemma              -> http://127.0.0.1:$GemmaPort/health"
 Write-Host "  Qwen LLM           -> http://127.0.0.1:$QwenLlmPort/health"
 Write-Host "  Judge              -> http://127.0.0.1:$JudgePort/health"
-Write-Host "  Qwen streaming TTS -> http://127.0.0.1:$QwenStreamPort/health"
+Write-Host "  audio.cpp TTS      -> http://127.0.0.1:$AudioCppPort/health"
 Write-Host "  Mega-ASR STT       -> http://127.0.0.1:$MegaASRPort/health"
 Write-Host "  Parakeet STT       -> http://127.0.0.1:$ParakeetPort/healthz"
 Write-Host "  frontend_api       -> http://127.0.0.1:$FrontendApiPort/health"

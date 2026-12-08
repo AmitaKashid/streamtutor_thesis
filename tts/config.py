@@ -23,9 +23,9 @@ def get_default_device() -> str:
 # Backend selection
 # ---------------------------------------------------------------------------
 
-# chatterbox = local in-process batch/chunked TTS
-# chatterbox_stream = local HTTP streaming server around Chatterbox
-TTS_BACKEND: str = os.getenv("TTS_BACKEND", "chatterbox")
+# The value is a speech model ID in tts/audio_cpp_models.json. The legacy
+# settings below remain for older benchmark scripts, not the current web route.
+TTS_BACKEND: str = os.getenv("TTS_BACKEND", "kokoro")
 
 
 # ---------------------------------------------------------------------------

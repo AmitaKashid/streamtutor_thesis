@@ -55,6 +55,29 @@ class LegacyNativeMetricsTests(unittest.TestCase):
                 list(RemoteHTTPProvider('http://test').stream_with_metrics('q', seen.append))
         self.assertEqual(seen, [])
 
+    def test_real_legacy_length_event_drains_queued_speech(self):
+        from test_speech_text_segments import run_pipeline, StreamingTTS
+        response = Response([
+            b'{"delta":"First sentence."}',
+            b'{"delta":"Second sentence."}',
+            b'{"done":true,"finish_reason":"length"}',
+        ])
+        tts = StreamingTTS()
+        evaluations = []
+        def fake_cancellable(provider, prompt, _cancel, on_server_metrics=None, on_wait=None):
+            return provider.stream_with_metrics(prompt, on_server_metrics)
+        with patch('llm.llmcli.providers.remote_http.requests.post', return_value=response), \
+             patch.object(RemoteHTTPProvider, 'stream_with_cancel_metrics', fake_cancellable):
+            events = run_pipeline('stream-input', tts, llm=RemoteHTTPProvider('http://test'),
+                                  immediate=True,
+                                  evaluation_sink=lambda candidate, status: evaluations.append((candidate, status)))
+        self.assertEqual([request[0].strip() for request in tts.requests], ['First sentence.', 'Second sentence.'])
+        self.assertIn('generation_truncated', [event['type'] for event in events])
+        self.assertIn('audio_done', [event['type'] for event in events])
+        self.assertNotIn('audio_stop', [event['type'] for event in events])
+        self.assertEqual(evaluations[0][1], 'truncated')
+        self.assertFalse(evaluations[0][0].generation_completed)
+
     def test_pipeline_forwards_metrics_from_the_current_stream(self):
         import threading, time
         from test_pipeline_failure import load_pipeline
@@ -76,24 +99,28 @@ class LegacyNativeMetricsTests(unittest.TestCase):
         self.assertTrue(any(e.get('data', {}).get('legacyBatchedEvalSeconds') == .3 for e in seen))
 
     def test_server_emits_error_without_false_done(self):
-        import ast, asyncio, json, threading
+        import ast, asyncio, json, queue, threading, time
         from pathlib import Path
         path = Path(__file__).resolve().parents[2] / 'app/remote_llm_server.py'
         tree = ast.parse(path.read_text(encoding='utf8'))
         fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'stream')
+        helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'cancellable_events')
         fn.decorator_list = []
-        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), fn], type_ignores=[])
+        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), helper, fn], type_ignores=[])
         def failed(prompt):
             yield {'delta': 'partial'}
             raise ValueError('internal error')
-        env = {'json': json, 'LLM_LOCK': threading.Lock(),
+        env = {'json': json, 'asyncio': asyncio, 'queue': queue, 'time': time, 'threading': threading,
+               '_STREAM_END': object(), 'LLM_LOCK': threading.Lock(),
                'LLM': types.SimpleNamespace(stream_events=failed),
                'StreamingResponse': lambda it, media_type: it}
         exec(compile(ast.fix_missing_locations(module), str(path), 'exec'), env)
         request = types.SimpleNamespace(json=Mock())
         async def body(): return {'prompt': 'q'}
         request.json = body
-        events = [json.loads(line) for line in asyncio.run(env['stream'](request))]
+        async def collect():
+            return [json.loads(line) async for line in await env['stream'](request)]
+        events = asyncio.run(collect())
         self.assertEqual(events[0], {'delta': 'partial'})
         self.assertEqual(events[1], {'error': {'type': 'ValueError'}})
         self.assertFalse(any(event.get('done') for event in events))

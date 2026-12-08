@@ -12,6 +12,7 @@ set -euo pipefail
 MODEL="$1"
 PORT="$2"
 EXTRA_ARGS=("${@:3}")
+SERVER_PATH="${STREAMTUTOR_REMOTE_SERVER:-app/remote_llm_server.py}"
 
 if [ -z "$MODEL" ] || [ -z "$PORT" ]; then
   echo "Usage: sbatch run_remote_model.sbatch <model> <port>"
@@ -57,13 +58,14 @@ echo "Port  : $PORT"
 echo "Node  : $HOSTNAME_SHORT"
 echo "JobID : $SLURM_JOB_ID"
 echo "CUDA_VISIBLE_DEVICES : ${CUDA_VISIBLE_DEVICES:-not_set}"
+echo "Server: $SERVER_PATH"
 echo "======================================"
 
 which python
 python --version
 nvidia-smi
 
-python app/remote_llm_server.py \
+python "$SERVER_PATH" \
   --model "$MODEL" \
   --host 0.0.0.0 \
   --port "$PORT" \

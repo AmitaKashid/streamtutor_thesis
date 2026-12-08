@@ -32,35 +32,10 @@ from llm.llmcli.providers.remote_http import RemoteHTTPProvider
 # ---- TTS ----
 from tts.base_engine import BaseTTSEngine, StreamingTextChunk
 
-try:
-    from tts.chatterbox_engine import ChatterboxEngine
-except Exception:
-    ChatterboxEngine = None
-
-try:
-    from tts.elevenlabs_streaming_engine import ChatterboxHTTPStreamingEngine
-except Exception:
-    ChatterboxHTTPStreamingEngine = None
-    
 from tts.tts_queue import TTSRequest  # reuse dataclass for consistency
-from tts.voxtral_server_engine import VoxtralServerEngine, VoxtralServerConfig
-#from tts.config import TTS_BACKEND
-from tts.config import (
-    TTS_BACKEND,
-    KOKORO_VOICE,
-    KOKORO_LANG_CODE,
-    KOKORO_SPEED,
-    KOKORO_SAMPLE_RATE,
-    KOKORO_STREAM_AUDIO_CHUNK_MS,
-    VOXTRAL_BASE_URL,
-    VOXTRAL_ENDPOINT,
-    VOXTRAL_MODEL,
-    VOXTRAL_VOICE,
-    VOXTRAL_RESPONSE_FORMAT,
-    VOXTRAL_CONNECT_TIMEOUT_S,
-    VOXTRAL_READ_TIMEOUT_S,
-    VOXTRAL_SAMPLE_RATE_HINT,
-)
+from tts.config import TTS_BACKEND
+from tts.audio_cpp_catalog import speech_models
+from tts.audio_cpp_factory import build_audio_cpp_engine
 # ---- Streaming helpers ----
 #from llm.llmcli.common.text_chunker import TextChunker, ChunkerConfig
 from llm.llmcli.common.prosody_chunker import ProsodyChunker, ProsodyChunkerConfig
@@ -73,8 +48,6 @@ from prompts.registry import compose_prompt
 from rag.rag_retrieve import RagRetriever
 
 from judge.judge import LocalLLMJudge
-
-from tts.kokoro_engine import KokoroEngine, KokoroConfig
 
 from dataclasses import dataclass
 
@@ -326,13 +299,6 @@ ALLOWED_LLM_MODELS = {
     "qwen3_5_9b_q6",
 }
 
-ALLOWED_TTS_BACKENDS = {
-    "kokoro",
-    "chatterbox",
-    "chatterbox_stream",
-    "voxtral",
-}
-
 ALLOWED_TEACHING_STYLES = {
     "socratic",
     "adaptive",
@@ -372,7 +338,7 @@ def apply_runtime_config(base_args, config: dict | None):
         runtime_args.llm_model = llm_model
 
     tts_backend = config.get("tts_backend")
-    if tts_backend in ALLOWED_TTS_BACKENDS:
+    if tts_backend in speech_models():
         runtime_args.tts_backend = tts_backend
 
     teaching_style = config.get("teaching_style")
@@ -763,6 +729,10 @@ def run_llm_tts_pipeline(
 
     # Give streaming TTS engines access to the interruption flag.
     # Qwen uses this to close its WebSocket stream immediately during barge-in.
+    # A cached HTTP engine can be shared across browser sessions. Give each
+    # turn its own cancellation state before attaching the playback event.
+    if callable(getattr(tts_engine, "for_request", None)):
+        tts_engine = tts_engine.for_request()
     if hasattr(tts_engine, "set_cancel_event"):
         tts_engine.set_cancel_event(playback.interrupted)
 
@@ -1184,19 +1154,33 @@ def run_llm_tts_pipeline(
     #)
     #chunker = TextChunker(chunk_cfg)
     
+    # Whole-segment playback can leave the browser waiting for a long second
+    # phrase. This only changes Qwen when its segment buffering is enabled.
+    buffered_qwen = (
+        getattr(args, "browser_audio", False)
+        and getattr(args, "tts_backend", "") == "qwen3"
+        and bool(getattr(tts_engine, "buffer_segment_playback", False))
+    )
+    # Offline Chatterbox and fully buffered CPU Voxtral cannot play until a
+    # segment finishes. Start with a shorter natural phrase to reduce the
+    # wait, while keeping later segments large enough for useful prosody.
+    tts_selection = getattr(args, "tts_backend", "")
+    short_first_phrase = (getattr(args, "browser_audio", False) and (
+        tts_selection in {"chatterbox", "chatterbox_stream"} or
+        (tts_selection == "voxtral" and bool(getattr(tts_engine, "buffer_segment_playback", False)))
+    ))
     chunk_cfg = ProsodyChunkerConfig(
-    first_target_chars=args.chunk_first,
-    later_target_chars=args.chunk_mid,
-    min_sentence_chars=45,
-    min_comma_chars=60,
-    first_min_sentence_chars=28 if getattr(args, "browser_audio", False) else None,
-    first_min_comma_chars=50 if getattr(args, "browser_audio", False) else None,
-    # Get the second aligned segment ready while the first is playing. Later
-    # segments retain the longer target for more natural phrasing.
-    second_target_chars=110 if getattr(args, "browser_audio", False) else None,
-    second_max_chars=150 if getattr(args, "browser_audio", False) else None,
-    max_chars=args.chunk_later,
-    max_wait_s=args.chunk_wait,
+        first_target_chars=min(args.chunk_first, 50) if short_first_phrase else args.chunk_first,
+        later_target_chars=min(args.chunk_mid, 90) if buffered_qwen else args.chunk_mid,
+        min_sentence_chars=45,
+        min_comma_chars=60,
+        first_min_sentence_chars=(20 if short_first_phrase else 28) if getattr(args, "browser_audio", False) else None,
+        first_min_comma_chars=(40 if short_first_phrase else 50) if getattr(args, "browser_audio", False) else None,
+        # Prepare the second aligned phrase while the first is playing.
+        second_target_chars=(75 if buffered_qwen else 110) if getattr(args, "browser_audio", False) else None,
+        second_max_chars=(95 if buffered_qwen else 150) if getattr(args, "browser_audio", False) else None,
+        max_chars=min(args.chunk_later, 110) if buffered_qwen else args.chunk_later,
+        max_wait_s=args.chunk_wait,
     )
     chunker = ProsodyChunker(chunk_cfg)
     
@@ -1232,10 +1216,12 @@ def run_llm_tts_pipeline(
             last_answer_progress_t = now
 
     tts_proc_total = 0.0
+    tts_request_count = 0
     word_alignment_total = 0.0
     chunks_count = 0
     audio_chunk_count = 0
     first_audio_t = None
+    generation_truncated = False
 
     def align_segment(text, audio, sample_rate):
         nonlocal word_alignment_total
@@ -1263,6 +1249,19 @@ def run_llm_tts_pipeline(
         else:
             print(f"\n[TEXT CHUNK {chunks_count}] {text}", flush=True)
 
+    def preserve_truncated_stream(stream):
+        """Finish delivery of generated text without claiming it is complete."""
+        nonlocal generation_truncated
+        from llm.llmcli.providers.base import GenerationLengthLimitError
+        try:
+            yield from stream
+        except GenerationLengthLimitError:
+            if playback.interrupted.is_set():
+                return
+            generation_truncated = True
+            print("[LLM] Generation reached a length limit; preserving the partial answer.", flush=True)
+            emit({"type": "generation_truncated", "turn_id": evaluation_turn_id})
+
     def text_event_iter():
         nonlocal llm_first_text_t, llm_stream_done_t, chunks_count
         nonlocal first_chunk_sent_to_tts_t
@@ -1271,7 +1270,7 @@ def run_llm_tts_pipeline(
 
         # Prefer provider-side timing if available
         if hasattr(llm, "stream_with_timing"):
-            for piece, meta in llm.stream_with_timing(llm_prompt):
+            for piece, meta in preserve_truncated_stream(llm.stream_with_timing(llm_prompt)):
                 if llm_request_start_t is None:
                     llm_request_start_t = meta.get("request_start_s", perf_counter())
 
@@ -1326,7 +1325,13 @@ def run_llm_tts_pipeline(
             # Start timing immediately before the actual LLM stream request.
             llm_request_start_t = perf_counter()
 
-            if hasattr(llm, "stream_with_cancel") and args.llm_model in {"gemma4_e4b_thinking", "bonsai2_9b_thinking", "gemma4_26b_q3", "qwen3_5_9b_q6"}:
+            if hasattr(llm, "stream_with_cancel_metrics"):
+                stream = llm.stream_with_cancel_metrics(
+                    llm_prompt, playback.interrupted,
+                    on_server_metrics=lambda metrics: emit({"type": "metrics", "turn_id": evaluation_turn_id, "data": metrics}),
+                    on_wait=lambda seconds: emit({"type": "llm_waiting", "turn_id": evaluation_turn_id, "seconds": seconds}),
+                )
+            elif hasattr(llm, "stream_with_cancel") and args.llm_model in {"gemma4_e4b_thinking", "bonsai2_9b_thinking", "gemma4_26b_q3", "qwen3_5_9b_q6"}:
                 stream = llm.stream_with_cancel(
                     llm_prompt, playback.interrupted,
                     thinking_enabled=getattr(args, "thinking_enabled", True),
@@ -1344,7 +1349,7 @@ def run_llm_tts_pipeline(
             else:
                 stream = (llm.stream_with_cancel(llm_prompt, playback.interrupted)
                           if hasattr(llm, "stream_with_cancel") else llm.stream(llm_prompt))
-            for piece in stream:
+            for piece in preserve_truncated_stream(stream):
                 if llm_first_text_t is None and piece.strip():
                     llm_first_text_t = perf_counter()
 
@@ -1554,8 +1559,7 @@ def run_llm_tts_pipeline(
         elif args.mode == "stream-input":
             if not tts_engine.supports_streaming_input():
                 raise RuntimeError(
-                    "True stream-input mode requires a streaming TTS backend. "
-                    "Set --tts_backend chatterbox_stream and make sure the local Chatterbox streaming server is running."
+                    "Stream-input mode requires a TTS engine that accepts text segments."
                 )
 
             tts_timer = Timer()
@@ -1627,7 +1631,9 @@ def run_llm_tts_pipeline(
                     yield event
 
             def generate_streaming_tts():
+                nonlocal tts_proc_total, tts_request_count, first_tts_synth_start_t
                 if getattr(args, "browser_audio", False):
+                    warned_missing_captions = False
                     # Each web streaming engine accepts one flushed text
                     # segment per request. Associate it with the first PCM
                     # packet to preserve playback-synchronized text.
@@ -1649,12 +1655,18 @@ def run_llm_tts_pipeline(
                         segment_id = str(segment_index)
                         segment_samples = 0
                         last_caption_samples = 0
+                        segment_synth_started = perf_counter()
+                        if first_tts_synth_start_t is None:
+                            first_tts_synth_start_t = segment_synth_started
+                        segment_first_audio_s = None
                         tracker = caption_worker.start(text) if caption_worker is not None else None
                         for chunk_np, sr in tts_engine.stream_text(
                             [text_event], voice_prompt=voice_prompt, config=None,
                         ):
                             if playback.interrupted.is_set():
                                 break
+                            if first_packet:
+                                segment_first_audio_s = perf_counter() - segment_synth_started
                             if immediate_audio:
                                 # Qwen already yields playable PCM. Never collect a
                                 # whole utterance or run Whisper before releasing it.
@@ -1662,9 +1674,15 @@ def run_llm_tts_pipeline(
                                     raise RuntimeError("Sample rate changed within a speech segment")
                                 segment_sample_rate = sr
                                 if first_packet:
+                                    wants_acoustic = getattr(args, "audio_cpp_captions", None) == "acoustic"
                                     emit({"type": "audio_segment_start", "turn_id": evaluation_turn_id,
                                           "segment_id": segment_id, "text": text,
-                                          "caption_mode": "acoustic" if tracker is not None else "segment"})
+                                          "caption_mode": "acoustic" if tracker is not None or wants_acoustic else "segment",
+                                          "buffer_until_complete": bool(getattr(tts_engine, "buffer_segment_playback", False)),
+                                          "buffer_min_seconds": getattr(tts_engine, "segment_prebuffer_seconds", None)})
+                                    if wants_acoustic and tracker is None and not warned_missing_captions:
+                                        warned_missing_captions = True
+                                        emit({"type": "alignment_warning", "turn_id": evaluation_turn_id})
                                     playback.mark_chunk_started(text)
                                     playback.mark_chunk_finished()
                                 enqueue_audio_chunk(chunk_np, sr, segment_id=segment_id, sample_offset=segment_samples)
@@ -1687,8 +1705,16 @@ def run_llm_tts_pipeline(
                             else:
                                 enqueue_audio_chunk(chunk_np, sr, chunk_text=text if first_packet else None)
                             first_packet = False
+                        elapsed = perf_counter() - segment_synth_started
+                        tts_proc_total += elapsed
+                        tts_request_count += 1
                         if first_packet and not playback.interrupted.is_set():
                             raise RuntimeError("TTS returned no audio for a text segment")
+                        if immediate_audio and segment_sample_rate and segment_samples:
+                            duration = segment_samples / segment_sample_rate
+                            print(f"[TTS SYNTHESIS {segment_index + 1}] chars={len(text.strip())} "
+                                  f"first_s={segment_first_audio_s:.3f} total_s={elapsed:.3f} "
+                                  f"audio_s={duration:.3f} rtf={elapsed / duration:.3f}", flush=True)
                         if immediate_audio and not playback.interrupted.is_set():
                             emit({"type": "audio_segment_end", "turn_id": evaluation_turn_id,
                                   "segment_id": segment_id, "total_samples": segment_samples,
@@ -1756,9 +1782,17 @@ def run_llm_tts_pipeline(
             if worker_errors:
                 raise RuntimeError(f"Streaming TTS synthesis failed: {worker_errors[0]}") from worker_errors[0]
 
-            # If the engine has no processing counter, this is stream wall time
-            # and can include time waiting for model text and network audio.
-            tts_proc_total = getattr(tts_engine, "last_stream_tts_proc_total", tts_timer.elapsed())
+            # Browser mode sums speech-request wall time, excluding the idle
+            # wait for LLM text. It can still include server admission/network
+            # and can overlap LLM generation; it is not pure compute time.
+            engine_total = getattr(tts_engine, "last_stream_tts_proc_total", None)
+            if engine_total is not None:
+                tts_proc_total = engine_total
+            elif getattr(args, "browser_audio", False):
+                if not tts_request_count:
+                    tts_proc_total = None
+            else:
+                tts_proc_total = tts_timer.elapsed()
 
 
         else:
@@ -1958,7 +1992,8 @@ def run_llm_tts_pipeline(
     finally:
         response_status = (
             "failed" if pipeline_failed else
-            "interrupted" if playback.interrupted.is_set() else "completed"
+            "interrupted" if playback.interrupted.is_set() else
+            "truncated" if generation_truncated else "completed"
         )
         if pipeline_failed and audio_out is not None:
             try:
@@ -2048,6 +2083,8 @@ def run_llm_tts_pipeline(
     ):
         if response_status == "completed":
             memory_answer = final_answer
+        elif response_status == "truncated":
+            memory_answer = "[The assistant response reached its generation limit. Partial text:]\n" + final_answer
         elif not tts_enabled:
             memory_answer = "[The assistant response was interrupted after this partial text:]\n" + final_answer
         else:
@@ -2081,14 +2118,15 @@ def run_llm_tts_pipeline(
 
     # Queue evaluation after playback status has been captured.
     offer_evaluation_candidate(
-        final_answer, generation_completed=llm_stream_done_t is not None, response_status=response_status
+        final_answer, generation_completed=llm_stream_done_t is not None and not generation_truncated,
+        response_status=response_status
     )
-    if not tts_enabled and response_status == "completed" and llm_stream_done_t is not None and final_answer:
+    if not tts_enabled and response_status in {"completed", "truncated"} and llm_stream_done_t is not None and final_answer:
         emit({"type": "text_complete", "turn_id": evaluation_turn_id, "text": final_answer})
     enqueue_seconds = None
     task_id = None
     # Legacy text evaluation is submitted by the delivery acknowledgement handler.
-    if final_answer and judge is not None and tts_enabled:
+    if final_answer and judge is not None and tts_enabled and response_status == "completed":
         enqueue_started = perf_counter()
         task_id = judge.judge_and_log_async(
             turn_id=evaluation_turn_id,
@@ -2152,16 +2190,13 @@ def run_llm_tts_pipeline(
         if chunk_to_tts_start is not None else
         "  Chunk -> TTS synth start        : N/A"
     )
-    print(
-        f"  ttsFirstChunk / actual audio start : {tts_actual_start_latency:.3f} s"
-        if tts_actual_start_latency is not None else
-        "  ttsFirstChunk / actual audio start : N/A"
-    )
-    print(
-        f"  Chunk -> playback start         : {tts_start_latency:.3f} s"
-        if tts_start_latency is not None else
-        "  Chunk -> playback start         : N/A"
-    )
+    first_pcm_label = ("Text segment -> first PCM sent to browser" if getattr(args, "browser_audio", False)
+                       else "Text segment -> playback start")
+    print(f"  {first_pcm_label} : {tts_actual_start_latency:.3f} s"
+          if tts_actual_start_latency is not None else f"  {first_pcm_label} : N/A")
+    if not getattr(args, "browser_audio", False):
+        print(f"  Chunk -> audio enqueue           : {tts_start_latency:.3f} s"
+              if tts_start_latency is not None else "  Chunk -> audio enqueue           : N/A")
     print(
         f"  First audio from pipeline       : {ttfa:.3f} s"
         if ttfa is not None else
@@ -2170,7 +2205,8 @@ def run_llm_tts_pipeline(
     
     print("\n[PIPELINE TOTALS]")
     print(f"  RAG latency                     : {rag_time:.3f} s")
-    print(f"  TTS processing total            : {tts_proc_total:.3f} s" if tts_enabled else "  TTS processing total            : N/A")
+    print(f"  TTS request wall time           : {tts_proc_total:.3f} s"
+          if tts_enabled and tts_proc_total is not None else "  TTS request wall time           : N/A")
     print(f"  End-to-end total                : {total_time:.3f} s")
 
 # ---------------- Main ----------------
@@ -2210,13 +2246,12 @@ def main():
 
     # Modes
     p.add_argument("--mode", choices=["batch", "stream-chunked", "stream-input"], default="batch")
-    #p.add_argument("--tts_backend", choices=["chatterbox", "chatterbox_stream"], default=None)
     p.add_argument(
         "--tts_backend",
         type=str,
-        default="chatterbox",
-        choices=["chatterbox", "chatterbox_stream", "kokoro", "voxtral"],
-        help="TTS backend to use",
+        default=TTS_BACKEND,
+        choices=list(speech_models()),
+        help="Speech model ID from the audio.cpp model catalog",
     )
     # TTS
     p.add_argument("--speak", action="store_true")
@@ -2329,40 +2364,8 @@ def main():
     # ---- TTS engine ----
     
     def build_tts_engine() -> BaseTTSEngine:
-        backend = (getattr(args, "tts_backend", None) or TTS_BACKEND or "chatterbox").strip().lower()
-
-        if backend == "chatterbox":
-            return ChatterboxEngine()
-
-        if backend in {"chatterbox_stream", "stream", "http_stream"}:
-            return ChatterboxHTTPStreamingEngine()
-
-        if backend == "kokoro":
-            return KokoroEngine(
-                KokoroConfig(
-                    voice=KOKORO_VOICE,
-                    lang_code=KOKORO_LANG_CODE,
-                    speed=KOKORO_SPEED,
-                    sample_rate=KOKORO_SAMPLE_RATE,
-                    stream_audio_chunk_ms=KOKORO_STREAM_AUDIO_CHUNK_MS,
-                )
-            )
-
-        if backend == "voxtral":
-            return VoxtralServerEngine(
-                VoxtralServerConfig(
-                    base_url=VOXTRAL_BASE_URL,
-                    endpoint=VOXTRAL_ENDPOINT,
-                    model=VOXTRAL_MODEL,
-                    voice=VOXTRAL_VOICE,
-                    response_format=VOXTRAL_RESPONSE_FORMAT,
-                    connect_timeout_s=VOXTRAL_CONNECT_TIMEOUT_S,
-                    read_timeout_s=VOXTRAL_READ_TIMEOUT_S,
-                    sample_rate_hint=VOXTRAL_SAMPLE_RATE_HINT,
-                )
-            )
-
-        raise ValueError(f"Unsupported TTS backend: {backend}")
+        model_id = (getattr(args, "tts_backend", None) or TTS_BACKEND or "kokoro").strip().lower()
+        return build_audio_cpp_engine(model_id)
 
     tts_engine = build_tts_engine()
     tts_engine.load()

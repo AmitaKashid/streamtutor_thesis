@@ -42,32 +42,23 @@ from app.mic_stt_llm_tts import (
 from app.word_alignment import align_with_whisper
 from app.live_captions import warm_live_captions, live_caption_model
 from app.conversation_delivery import ConversationDelivery
+from app.request_lifecycle import close_session_requests, register_session_request
 from rag.rag_retrieve import RagRetriever
 from stt.stt_backends import create_backend
 from stt.vad_segmenter import VADSegmenter, TARGET_SR
 from tts.base_engine import BaseTTSEngine
-from tts.chatterbox_engine import ChatterboxEngine
 from tts.config import (
-    TTS_BACKEND,
-    KOKORO_LANG_CODE,
-    KOKORO_SAMPLE_RATE,
-    KOKORO_SPEED,
-    KOKORO_STREAM_AUDIO_CHUNK_MS,
-    KOKORO_VOICE,
-    QWEN3_TTS_MODEL,
     QWEN3_TTS_SPEAKER,
     QWEN3_TTS_LANGUAGE,
-    QWEN3_TTS_SPEED,
-    QWEN3_TTS_SAMPLE_RATE,
-    QWEN3_TTS_STREAM_AUDIO_CHUNK_MS,
 )
-from tts.elevenlabs_streaming_engine import ChatterboxHTTPStreamingEngine
-from tts.kokoro_engine import KokoroConfig, KokoroEngine
-#from tts.qwen3tts_engine import Qwen3TTSConfig, Qwen3TTSEngine, QWEN3_TTS_SPEAKERS, QWEN3_TTS_LANGUAGES
-from tts.qwen3tts_engine import QWEN3_TTS_SPEAKERS, QWEN3_TTS_LANGUAGES
-from tts.qwen3_streaming_engine import Qwen3StreamingConfig, Qwen3StreamingEngine
+from tts.qwen3_voices import QWEN3_TTS_SPEAKERS, QWEN3_TTS_LANGUAGES
+from tts.audio_cpp_catalog import speech_models
+from tts.audio_cpp_discovery import speech_model_choices
+from tts.audio_cpp_factory import build_audio_cpp_engine
+from tts.audio_cpp_warmup import AudioCppWarmup
 
 app = FastAPI(title="LLMTutor Frontend API")
+_audio_cpp_warmup = AudioCppWarmup(build_audio_cpp_engine)
 
 app.add_middleware(
     CORSMiddleware,
@@ -303,7 +294,8 @@ def startup_live_preview():
 
 @app.on_event("startup")
 def startup_live_captions():
-    if os.getenv("LLMTUTOR_QWEN_CAPTIONS", "acoustic") == "acoustic":
+    if (os.getenv("LLMTUTOR_QWEN_CAPTIONS", "acoustic") == "acoustic"
+            or os.getenv("AUDIOCPP_CAPTIONS", "acoustic").strip().lower() == "acoustic"):
         warm_live_captions()
 
 @app.on_event("startup")
@@ -345,39 +337,19 @@ def shutdown_runtime_evaluator():
             timeout=30.0,
         )
 
+async def apply_config_or_report(config, apply_config, send):
+    """Keep the websocket usable when an optional service is unavailable."""
+    try:
+        apply_config(config)
+    except Exception as exc:
+        print(f"[CONFIG ERROR] {type(exc).__name__}: {exc}", flush=True)
+        await send({"type": "error", "message": f"Could not apply configuration: {exc}"})
+        return False
+    return True
+
+
 def build_tts_engine(backend: str) -> BaseTTSEngine:
-    backend = (backend or TTS_BACKEND or "chatterbox").strip().lower()
-
-    if backend == "chatterbox":
-        return ChatterboxEngine()
-
-    if backend in {"chatterbox_stream", "stream", "http_stream"}:
-        return ChatterboxHTTPStreamingEngine()
-
-    if backend == "kokoro":
-        return KokoroEngine(
-            KokoroConfig(
-                voice=KOKORO_VOICE,
-                lang_code=KOKORO_LANG_CODE,
-                speed=KOKORO_SPEED,
-                sample_rate=KOKORO_SAMPLE_RATE,
-                stream_audio_chunk_ms=KOKORO_STREAM_AUDIO_CHUNK_MS,
-            )
-        )
-
-    if backend == "qwen3":
-        return Qwen3StreamingEngine(
-            Qwen3StreamingConfig(
-                health_url="http://127.0.0.1:8094/health",
-                stream_url="ws://127.0.0.1:8094/stream",
-                speaker=QWEN3_TTS_SPEAKER,
-                language=QWEN3_TTS_LANGUAGE,
-                timeout_s=180.0,
-                chunk_size=4,
-            )
-        )
-
-    raise ValueError(f"Unsupported TTS backend: {backend}")
+    return build_audio_cpp_engine((backend or TTS_BACKEND_NAME).strip().lower())
 
 def build_stt_backend(backend: str):
     backend = (backend or STT_BACKEND_NAME).strip().lower()
@@ -529,8 +501,8 @@ def build_pipeline_args(config: dict | None = None):
         teaching_style = TEACHING_STYLE
 
     tts_backend = config.get("tts_backend", TTS_BACKEND_NAME)
-    if tts_backend not in {"kokoro", "chatterbox", "chatterbox_stream", "qwen3"}:
-        tts_backend = TTS_BACKEND_NAME
+    if not isinstance(tts_backend, str) or tts_backend not in speech_models():
+        raise ValueError(f"Unknown TTS model {tts_backend!r}; refresh the page after updating the model catalog.")
 
     stt_backend = config.get("stt_backend", STT_BACKEND_NAME)
     stt_backend = (stt_backend or STT_BACKEND_NAME).strip().lower()
@@ -547,18 +519,14 @@ def build_pipeline_args(config: dict | None = None):
     if qwen3_language not in QWEN3_TTS_LANGUAGES:
         qwen3_language = QWEN3_TTS_LANGUAGE
 
-    if tts_backend == "qwen3":
-        pipeline_mode = "stream-input"
-        chunk_first = 70
-        chunk_mid = 180
-        chunk_later = 220
-        chunk_wait = 0.30
-    else:
-        pipeline_mode = "stream-input" if tts_backend == "chatterbox_stream" else "stream-chunked"
-        chunk_first = 90
-        chunk_mid = 250
-        chunk_later = 300
-        chunk_wait = 0.5
+    caption_default = os.getenv("LLMTUTOR_QWEN_CAPTIONS", "acoustic") if tts_backend == "qwen3" else "acoustic"
+    audio_cpp_captions = os.getenv("AUDIOCPP_CAPTIONS", caption_default).strip().lower()
+    if audio_cpp_captions not in {"segment", "acoustic", "whisper"}:
+        raise ValueError("AUDIOCPP_CAPTIONS must be segment, acoustic, or whisper")
+    # All selected models use the same segment-input contract. Offline models
+    # return a whole WAV for each segment; they do not stream within it.
+    pipeline_mode = "stream-input"
+    chunk_first, chunk_mid, chunk_later, chunk_wait = 55, 180, 220, 0.30
 
     return SimpleNamespace(
         mode=pipeline_mode,
@@ -593,7 +561,9 @@ def build_pipeline_args(config: dict | None = None):
         reasoning_budget_tokens=config.get("reasoning_budget_tokens") if type(config.get("reasoning_budget_tokens")) is int and config.get("reasoning_budget_tokens") in (256, 512, 1024) else None,
         tts_backend=tts_backend,
         # Keep buffered Whisper timing available for controlled A/B tests.
-        stream_audio_immediately=tts_backend == "qwen3" and os.getenv("LLMTUTOR_QWEN_CAPTIONS", "acoustic") != "whisper",
+        stream_audio_immediately=audio_cpp_captions != "whisper",
+        audio_cpp_captions=audio_cpp_captions,
+        audio_cpp_caption_language=(qwen3_language if tts_backend == "qwen3" else os.getenv("AUDIOCPP_CAPTION_LANGUAGE", "en")),
         qwen3_speaker=qwen3_speaker,
         qwen3_language=qwen3_language,
 
@@ -748,6 +718,12 @@ def list_stt_models():
             },
         ],
     }
+@app.get("/tts/models")
+def list_tts_models():
+    # Registration is checked here; the first real synthesis still verifies loading.
+    return {"models": speech_model_choices(speech_models())}
+
+
 @app.get("/tts/speakers")
 def list_tts_speakers():
     """
@@ -774,6 +750,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
     q_frames: "queue.Queue[tuple[bytes, float]]" = queue.Queue()
     session_closed = threading.Event()
+    preparation_owner = uuid.uuid4().hex
     mic_enabled = threading.Event()
 
     segmenter = VADSegmenter(aggressiveness=3, silence_ms=VOICE_ENDPOINT_SILENCE_MS)
@@ -814,6 +791,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     _runtime_evaluator.judge_and_log_async(**legacy_payload)
             return
         if not bridge.candidate_ready(candidate):
+            return
+        if response_status == "truncated":
+            bridge.acknowledge(candidate.turn_id, delivered=False, generation_failed=True)
             return
         if response_status != "completed" or not candidate.generation_completed:
             bridge.acknowledge(candidate.turn_id, delivered=False)
@@ -913,9 +893,13 @@ async def websocket_endpoint(websocket: WebSocket):
 
     def emit_from_thread(payload: dict):
         nonlocal active_audio_turn_id
+        if session_closed.is_set():
+            return
         msg_type = payload.get("type")
         if msg_type in {"audio_segment_start", "audio_chunk", "audio_text"}:
             conversation_delivery.expect(payload.get("turn_id"), payload.get("text"))
+        if msg_type == "generation_truncated":
+            conversation_delivery.mark_truncated(payload.get("turn_id"))
         # TASK6_TELEMETRY_V1: measurement only; never blocks speech on judge inference.
         task6_record_event(evaluation_conversation_id, msg_type, payload.get("turn_id"))
         if msg_type == "tutor_turn_started":
@@ -1040,18 +1024,17 @@ async def websocket_endpoint(websocket: WebSocket):
         tts_engine = get_tts_engine_for_backend(args.tts_backend) if args.tts_enabled else None
         stt_engine_selected = args.stt_backend
         stt_backend = get_stt_backend_for_backend(stt_engine_selected)
-        # For Qwen3-TTS, update the engine's speaker/language on every config apply
-        # so per-request speaker changes take effect without reloading the model.
-        if args.tts_backend == "qwen3" and hasattr(tts_engine, "cfg"):
-            tts_engine.cfg.speaker = args.qwen3_speaker
-            tts_engine.cfg.language = args.qwen3_language
-
         print("\n[FRONTEND CONFIG APPLIED]")
         print(f"  stt_backend            : {args.stt_backend}")
         print(f"  llm_model              : {args.llm_model}")
         print(f"  llm_backend            : {args.llm_backend}")
         print(f"  llm_server_url         : {args.llm_server_url}")
         print(f"  tts_backend            : {args.tts_backend}")
+        print(f"  speech_caption_mode    : {args.audio_cpp_captions}")
+        if tts_engine is not None:
+            print(f"  browser_segment_buffer : {bool(getattr(tts_engine, 'buffer_segment_playback', False))}")
+            print(f"  audio_cpp_server       : {getattr(getattr(tts_engine, 'cfg', None), 'base_url', 'N/A')}")
+            print(f"  audio_cpp_backend      : {getattr(tts_engine, '_server_backend', None) or 'unknown'}")
         print(f"  rag                    : {args.rag}")
         print(f"  rag_top_k              : {args.rag_top_k}")
         print(f"  teaching_style         : {args.teaching_style}")
@@ -1286,7 +1269,7 @@ async def websocket_endpoint(websocket: WebSocket):
             print("[PIPELINE BLOCKED] LLM is not available. STT worked, but answer generation is skipped.")
             emit_from_thread({
                 "type": "error",
-                "message": "Cannot answer yet: selected LLM server is not reachable.",
+                "message": f"Cannot answer yet: {args.llm_model} is not reachable at {args.llm_server_url}. Check its cluster job and SSH tunnel.",
             })
             emit_from_thread({
                 "type": "stage",
@@ -1302,8 +1285,12 @@ async def websocket_endpoint(websocket: WebSocket):
         request_judge = None if _runtime_v1_bridge is not None else _runtime_evaluator
         request_cancel_event = threading.Event()
         request_turn_id = f"tutor-{uuid.uuid4().hex}"
-        with request_cancel_lock:
-            request_cancel_events.add(request_cancel_event)
+        if not register_session_request(request_cancel_lock, request_cancel_events,
+                                        session_closed, request_cancel_event):
+            return
+        warmup_turn = bool(request_args.tts_enabled)
+        if warmup_turn:
+            _audio_cpp_warmup.begin_turn()
 
         def _job():
             # Only one pipeline may use the shared playback state at a time.
@@ -1318,14 +1305,16 @@ async def websocket_endpoint(websocket: WebSocket):
                     selected_tts = request_tts_engine
                     if request_args.tts_enabled and selected_tts is None:
                         selected_tts = get_tts_engine_for_backend(request_args.tts_backend)
-                    if request_args.tts_enabled and request_args.tts_backend == "qwen3" and hasattr(selected_tts, "cfg"):
-                        selected_tts.cfg.speaker = request_args.qwen3_speaker
-                        selected_tts.cfg.language = request_args.qwen3_language
+                    if request_args.tts_enabled and request_args.tts_backend == "qwen3":
+                        # Cached engines are shared; never mutate another session's voice.
+                        selected_tts = selected_tts.with_voice(request_args.qwen3_speaker,
+                                                               request_args.qwen3_language)
 
                     word_aligner = None
+                    streaming_tracker = None
                     if request_args.tts_enabled and not request_args.stream_audio_immediately:
                         whisper_backend = get_stt_backend_for_backend("faster-whisper")
-                        alignment_language = request_args.qwen3_language if request_args.tts_backend == "qwen3" else STT_LANGUAGE
+                        alignment_language = request_args.audio_cpp_caption_language
 
                         def word_aligner(text, audio, sample_rate):
                             wait_started = time.perf_counter()
@@ -1341,6 +1330,12 @@ async def websocket_endpoint(websocket: WebSocket):
                                       f"lock_wait_s={inference_started - wait_started:.3f} "
                                       f"inference_s={time.perf_counter() - inference_started:.3f}", flush=True)
                             return result
+
+                    if (request_args.tts_enabled and request_args.stream_audio_immediately
+                            and request_args.audio_cpp_captions == "acoustic"):
+                        streaming_tracker = live_caption_model(request_args.audio_cpp_caption_language)
+                        if streaming_tracker is None:
+                            print("[CAPTIONS] Word tracker is not ready or does not support this language; text will follow the segment audio.", flush=True)
 
                     run_llm_tts_pipeline(
                         transcript=transcript,
@@ -1364,9 +1359,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         evaluation_turn_id=request_turn_id,
                         event_cb=emit_from_thread,
                         word_aligner=word_aligner,
-                        streaming_caption_model=(live_caption_model(request_args.qwen3_language)
-                            if request_args.stream_audio_immediately and
-                            os.getenv("LLMTUTOR_QWEN_CAPTIONS", "acoustic") == "acoustic" else None),
+                        streaming_caption_model=streaming_tracker,
                         defer_browser_memory=request_args.tts_enabled and request_args.browser_audio,
                     )
 
@@ -1378,6 +1371,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     })
 
                 finally:
+                    if warmup_turn:
+                        _audio_cpp_warmup.end_turn()
                     with request_cancel_lock:
                         request_cancel_events.discard(request_cancel_event)
                     emit_from_thread({
@@ -1396,7 +1391,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     pipeline_active.clear()
 
-        threading.Thread(target=_job, daemon=True).start()
+        try:
+            threading.Thread(target=_job, daemon=True).start()
+        except Exception:
+            if warmup_turn:
+                _audio_cpp_warmup.end_turn()
+            with request_cancel_lock:
+                request_cancel_events.discard(request_cancel_event)
+            raise
     
     def worker():
         nonlocal interrupt_capture_mode, interrupt_counter, ignore_audio_until
@@ -1693,6 +1695,26 @@ async def websocket_endpoint(websocket: WebSocket):
             action = data.get("action")
             config = data.get("config") or {}
 
+            if action == "prepare_tts":
+                model = data.get("model")
+                if (os.getenv("AUDIOCPP_PREWARM", "1") != "0"
+                        and isinstance(model, str) and model in speech_models()):
+                    voice = data.get("voice")
+                    language = data.get("language")
+                    voice = voice if voice in QWEN3_TTS_SPEAKERS else QWEN3_TTS_SPEAKER
+                    language = language if language in QWEN3_TTS_LANGUAGES else QWEN3_TTS_LANGUAGE
+                    _audio_cpp_warmup.schedule(
+                        preparation_owner, model, voice, language,
+                        lambda status, model=model: emit_from_thread({
+                            "type": "tts_preparation", "model": model, "status": status,
+                        }),
+                    )
+                continue
+
+            if action == "cancel_tts_preparation":
+                _audio_cpp_warmup.cancel_owner(preparation_owner)
+                continue
+
             if action == "clear_context":
                 cleared = clear_context_if_idle(
                     conversation_memory, pipeline_lock, request_cancel_lock,
@@ -1704,7 +1726,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
 
             if action == "barge_in":
-                apply_config(config)
+                if not await apply_config_or_report(config, apply_config, ws_send):
+                    continue
 
                 text = (data.get("text") or "").strip()
                 if not text:
@@ -1763,7 +1786,8 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
             if action in {"start_audio", "start_stream"}:
-                apply_config(config)
+                if not await apply_config_or_report(config, apply_config, ws_send):
+                    continue
                 start_preview_backend()
                 mic_enabled.set()
                 reset_partial_state()
@@ -1878,7 +1902,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
 
             if action == "text_query":
-                apply_config(config)
+                if not await apply_config_or_report(config, apply_config, ws_send):
+                    continue
                 text = (data.get("text") or "").strip()
                 if not text:
                     await ws_send({"type": "error", "message": "Empty text query."})
@@ -1894,7 +1919,10 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
 
     finally:
-        session_closed.set()
+        # A disconnected browser can leave both an active turn and turns
+        # queued behind pipeline_lock. Prevent either from starting new work.
+        close_session_requests(request_cancel_lock, request_cancel_events, session_closed)
+        _audio_cpp_warmup.cancel_owner(preparation_owner)
         cancel_all_browser_delivery()
         conversation_delivery.clear()
         mic_enabled.clear()

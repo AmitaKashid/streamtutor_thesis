@@ -26,6 +26,22 @@ class CoordinatorTests(unittest.TestCase):
         rs=self.bridge.acknowledge('turn',delivered=False)
         self.assertTrue(all(status=='skipped' for _,status in rs))
         self.assertEqual(self.calls,[])
+    def test_truncated_generation_is_not_scored_or_mislabelled_as_interrupted(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from judge.runtime_contract_v1 import TurnOutcome
+        candidate = replace(self.c, generation_completed=False)
+        self.bridge.candidate_ready(candidate)
+        captured = []
+        original = self.service.submit
+        def capture(request):
+            captured.append(request)
+            return original(request)
+        with patch.object(self.service, 'submit', side_effect=capture):
+            results = self.bridge.acknowledge('turn', delivered=False, generation_failed=True)
+        self.assertTrue(all(status == 'skipped' for _, status in results))
+        self.assertTrue(all(request.outcome == TurnOutcome.GENERATION_FAILED for request in captured))
+        self.assertEqual(self.calls, [])
     def test_no_rag_skips_groundedness(self):
         from dataclasses import replace
         c=replace(self.c,rag_context='')
