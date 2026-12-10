@@ -112,23 +112,29 @@ def prepare_audio_routes():
     # launcher. Do not call its run() function (that runs the old cleanup).
     try:
         helper = load_fast_helper()
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "prepare_audio_cpp_cuda_multi.py")],
-            cwd=str(ROOT), check=False,
-        )
-        if result.returncode:
-            raise RuntimeError("CUDA configuration preparation failed")
-        models = helper.ensure_cuda_server(ROOT)
+        from scripts.prepare_audio_cpp_cuda_multi import prepare
+        config_path = prepare(Path.home() / "audio-cpp-streamtutor")
+        print(f"[CUDA] Prepared configuration: {config_path}", flush=True)
+        models = helper.ensure_cuda_server(ROOT, config_path=config_path)
         env = helper.startup_environment(os.environ, models)
-        if models == helper.MULTI_IDS:
+        if helper.MULTI_IDS.issubset(models):
             print("[TTS] CUDA: Qwen3, Kokoro, Chatterbox; CPU: Voxtral.", flush=True)
         else:
             print("[TTS] CUDA: Qwen3; CPU: other models.", flush=True)
-        env["AUDIOCPP_BREEZE2_BASE_URL"] = BREEZE_URL
+        env["STREAMTUTOR_BREEZE_CPU_URL"] = BREEZE_URL
+        if helper.BREEZE_ID in models:
+            env["AUDIOCPP_BREEZE2_BASE_URL"] = helper.CUDA_URL
+            env["STREAMTUTOR_MANAGED_BREEZE"] = "1"
+            print("[BREEZE] CUDA is registered; GPU resources will be checked when selected.", flush=True)
+        else:
+            env["AUDIOCPP_BREEZE2_BASE_URL"] = BREEZE_URL
+            env.pop("STREAMTUTOR_MANAGED_BREEZE", None)
+            print("[BREEZE] CPU route selected. Restart the launcher after Breeze installation to enable CUDA.", flush=True)
         return env
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"[TTS] CUDA setup unavailable: {exc}. Using CPU TTS for now.", flush=True)
         env = os.environ.copy()
+        env.pop("STREAMTUTOR_MANAGED_BREEZE", None)
         for model in ("KOKORO", "CHATTERBOX", "CHATTERBOX_STREAM", "VOXTRAL", "QWEN3"):
             env.pop(f"AUDIOCPP_{model}_BASE_URL", None)
         env.update({"AUDIOCPP_BASE_URL": "http://127.0.0.1:8097",
@@ -336,17 +342,20 @@ def start_local_services(env):
     start_local("audio.cpp CPU TTS", 8097,
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(cpu_script)],
                 env=env)
-    mega = ROOT / "mega_asr_runtime"
-    start_local("Mega-ASR", 8095,
-                [mega / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "mega_asr_server:app",
-                 "--host", "127.0.0.1", "--port", "8095"], cwd=mega, env=venv_env(env, mega),
-                field="engine", expected="mega-asr")
-    parakeet = ROOT / "parakeet_runtime"
-    para_env = venv_env(env, parakeet)
-    para_env.update({"DEVICE": "cuda", "MODEL_PRECISION": "fp16", "TARGET_SR": "16000"})
-    start_local("Parakeet", 8096,
-                [parakeet / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "parakeet_service.main:app",
-                 "--host", "127.0.0.1", "--port", "8096"], cwd=parakeet, env=para_env, path="/healthz")
+    if env.get("STREAMTUTOR_MANAGED_BREEZE") == "1":
+        print("[STT] Mega-ASR and Parakeet start when selected, preserving GPU memory for Breeze.", flush=True)
+    else:
+        mega = ROOT / "mega_asr_runtime"
+        start_local("Mega-ASR", 8095,
+                    [mega / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "mega_asr_server:app",
+                     "--host", "127.0.0.1", "--port", "8095"], cwd=mega, env=venv_env(env, mega),
+                    field="engine", expected="mega-asr")
+        parakeet = ROOT / "parakeet_runtime"
+        para_env = venv_env(env, parakeet)
+        para_env.update({"DEVICE": "cuda", "MODEL_PRECISION": "fp16", "TARGET_SR": "16000"})
+        start_local("Parakeet", 8096,
+                    [parakeet / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "parakeet_service.main:app",
+                     "--host", "127.0.0.1", "--port", "8096"], cwd=parakeet, env=para_env, path="/healthz")
     if is_free(3000):
         print("[START] Frontend; keep its window open.", flush=True)
         new_window(["npm.cmd", "run", "dev"], cwd=ROOT / "frontend", env=env)

@@ -187,6 +187,20 @@ class ResumeTests(unittest.TestCase):
         self.assertNotIn("AUDIOCPP_QWEN3_BASE_URL", env)
         self.assertEqual(env["AUDIOCPP_BASE_URL"], "http://127.0.0.1:8097")
 
+    def test_managed_breeze_defers_optional_transcription_services(self):
+        with mock.patch.object(resume, 'start_local') as start, \
+             mock.patch.object(resume, 'is_free', return_value=False), \
+             mock.patch.object(resume, 'new_window'):
+            resume.start_local_services({'STREAMTUTOR_MANAGED_BREEZE': '1'})
+        self.assertEqual([call.args[1] for call in start.call_args_list], [8097])
+
+    def test_without_managed_breeze_existing_stt_startup_is_preserved(self):
+        with mock.patch.object(resume, 'start_local') as start, \
+             mock.patch.object(resume, 'is_free', return_value=False), \
+             mock.patch.object(resume, 'new_window'):
+            resume.start_local_services({})
+        self.assertEqual([call.args[1] for call in start.call_args_list], [8097, 8095, 8096])
+
 
 if __name__ == "__main__":
     unittest.main()

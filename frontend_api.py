@@ -12,6 +12,7 @@ import time
 import re
 import uuid
 import importlib
+from dataclasses import replace
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 
@@ -56,9 +57,18 @@ from tts.audio_cpp_catalog import speech_models
 from tts.audio_cpp_discovery import speech_model_choices
 from tts.audio_cpp_factory import build_audio_cpp_engine
 from tts.audio_cpp_warmup import AudioCppWarmup
+from tts.audio_cpp_engine import _server_lock
+from tts.gpu_speech_resources import SpeechResources, WindowsSpeechHost
 
 app = FastAPI(title="LLMTutor Frontend API")
 _audio_cpp_warmup = AudioCppWarmup(build_audio_cpp_engine)
+_speech_resources = None
+if os.name == "nt" and os.getenv("STREAMTUTOR_MANAGED_BREEZE") == "1":
+    _speech_resources = SpeechResources(
+        WindowsSpeechHost(Path(__file__).resolve().parent, Path.home() / "audio-cpp-streamtutor"),
+        _server_lock("http://127.0.0.1:8098"),
+        cpu_url=os.getenv("STREAMTUTOR_BREEZE_CPU_URL", "http://127.0.0.1:8099"),
+    )
 
 app.add_middleware(
     CORSMiddleware,
@@ -251,7 +261,7 @@ def select_preview_backend(fallback):
         return _preview_backend or fallback
 
 _llm_cache = {}
-_tts_engine_cache: dict[str, BaseTTSEngine] = {}
+_tts_engine_cache: dict[tuple[str, str], BaseTTSEngine] = {}
 
 
 def build_runtime_evaluator() -> LocalLLMJudge | None:
@@ -330,6 +340,9 @@ def startup_runtime_v1():
 
 @app.on_event("shutdown")
 def shutdown_runtime_evaluator():
+    _audio_cpp_warmup.close()
+    if _speech_resources is not None:
+        _speech_resources.close()
     if _runtime_v1_bridge is not None:
         _runtime_v1_bridge.service.close(timeout=5.0)
     if _runtime_evaluator is not None:
@@ -342,7 +355,10 @@ def shutdown_runtime_evaluator():
 async def apply_config_or_report(config, apply_config, send):
     """Keep the websocket usable when an optional service is unavailable."""
     try:
-        apply_config(config)
+        # Service startup and Windows process inspection can take seconds.
+        # Keep the websocket/event loop responsive while they run.
+        import asyncio
+        await asyncio.to_thread(apply_config, config)
     except Exception as exc:
         print(f"[CONFIG ERROR] {type(exc).__name__}: {exc}", flush=True)
         await send({"type": "error", "message": f"Could not apply configuration: {exc}"})
@@ -614,19 +630,22 @@ def ensure_components():
 
     return _llm, _tts_engine, _retriever, _stt_backend
 
-def get_tts_engine_for_backend(backend: str) -> BaseTTSEngine:
+def get_tts_engine_for_backend(backend: str, base_url: str | None = None) -> BaseTTSEngine:
     backend = (backend or TTS_BACKEND_NAME).strip().lower()
+    cache_key = (backend, base_url or "")
 
     with _init_lock:
-        if backend not in _tts_engine_cache:
+        if cache_key not in _tts_engine_cache:
             print(f"\n[TTS CONFIG] Loading TTS backend: {backend}")
             engine = build_tts_engine(backend)
+            if base_url:
+                engine.cfg = replace(engine.cfg, base_url=base_url)
             engine.load()
-            _tts_engine_cache[backend] = engine
+            _tts_engine_cache[cache_key] = engine
         else:
             print(f"\n[TTS CONFIG] Reusing TTS backend: {backend}")
 
-        engine = _tts_engine_cache[backend]
+        engine = _tts_engine_cache[cache_key]
         print(f"[TTS CONFIG] Active engine class: {engine.__class__.__name__}")
         return engine
     
@@ -955,8 +974,21 @@ async def websocket_endpoint(websocket: WebSocket):
         nonlocal args, conversation_memory, retriever, tts_engine, active_config, llm, stt_backend
         nonlocal last_applied_tts_backend, last_applied_llm_model
 
-        active_config = config or {}
-        args = build_pipeline_args(active_config)
+        next_config = config or {}
+        next_args = build_pipeline_args(next_config)
+        speech_url = None
+        if _speech_resources is not None:
+            if mic_enabled.is_set() and next_args.stt_backend != args.stt_backend:
+                raise RuntimeError("Turn off the microphone before switching transcription models, then turn it on again.")
+            if (next_args.stt_backend != args.stt_backend or next_args.tts_backend != args.tts_backend
+                    or not next_args.tts_enabled):
+                _audio_cpp_warmup.cancel_owner(preparation_owner)
+            speech_url = _speech_resources.select(
+                preparation_owner, next_args.stt_backend,
+                next_args.tts_backend if next_args.tts_enabled else None,
+            )
+        active_config = next_config
+        args = next_args
 
         config_changed = (
             last_applied_tts_backend is not None
@@ -1025,7 +1057,7 @@ async def websocket_endpoint(websocket: WebSocket):
         )
 
         # TTS backend from frontend
-        tts_engine = get_tts_engine_for_backend(args.tts_backend) if args.tts_enabled else None
+        tts_engine = get_tts_engine_for_backend(args.tts_backend, speech_url) if args.tts_enabled else None
         stt_engine_selected = args.stt_backend
         stt_backend = get_stt_backend_for_backend(stt_engine_selected)
         print("\n[FRONTEND CONFIG APPLIED]")
@@ -1687,6 +1719,15 @@ async def websocket_endpoint(websocket: WebSocket):
             finally:
                 with request_cancel_lock:
                     audio_processing.clear()
+    if _speech_resources is not None:
+        def speech_session_busy():
+            with request_cancel_lock:
+                pending = bool(request_cancel_events)
+            return (pending or pipeline_active.is_set() or audio_processing.is_set()
+                    or partial_inflight.is_set()
+                    or (session_closed.is_set() and worker_thread.is_alive()))
+        _speech_resources.register(preparation_owner, speech_session_busy)
+
     worker_thread = threading.Thread(target=worker, daemon=True)
     worker_thread.start()
 
@@ -1701,6 +1742,11 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if action == "prepare_tts":
                 model = data.get("model")
+                if model == "breeze2" and _speech_resources is not None:
+                    # This message does not contain the selected STT backend.
+                    # Wait for the full config before reserving GPU memory.
+                    await ws_send({"type": "tts_preparation", "model": model, "status": "deferred"})
+                    continue
                 if (os.getenv("AUDIOCPP_PREWARM", "1") != "0"
                         and isinstance(model, str) and model in speech_models()):
                     voice = data.get("voice")
@@ -1792,6 +1838,13 @@ async def websocket_endpoint(websocket: WebSocket):
             if action in {"start_audio", "start_stream"}:
                 if not await apply_config_or_report(config, apply_config, ws_send):
                     continue
+                if (_speech_resources is not None and args.tts_enabled and args.tts_backend == "breeze2"
+                        and getattr(getattr(tts_engine, 'cfg', None), 'base_url', '') == "http://127.0.0.1:8098"
+                        and os.getenv("AUDIOCPP_PREWARM", "1") != "0"):
+                    _audio_cpp_warmup.schedule(
+                        preparation_owner, "breeze2", "", "",
+                        lambda status: emit_from_thread({"type": "tts_preparation", "model": "breeze2", "status": status}),
+                    )
                 start_preview_backend()
                 mic_enabled.set()
                 reset_partial_state()
@@ -1927,6 +1980,8 @@ async def websocket_endpoint(websocket: WebSocket):
         # queued behind pipeline_lock. Prevent either from starting new work.
         close_session_requests(request_cancel_lock, request_cancel_events, session_closed)
         _audio_cpp_warmup.cancel_owner(preparation_owner)
+        if _speech_resources is not None:
+            _speech_resources.release(preparation_owner)
         cancel_all_browser_delivery()
         conversation_delivery.clear()
         mic_enabled.clear()

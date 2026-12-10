@@ -102,12 +102,23 @@ class BreezeSetupTests(unittest.TestCase):
     def test_launcher_routes_breeze_when_cuda_is_available(self):
         helper = SimpleNamespace(ensure_cuda_server=mock.Mock(return_value={'models'}),
                                  startup_environment=mock.Mock(return_value={'original': 'kept'}),
-                                 MULTI_IDS={'models'})
+                                 MULTI_IDS={'models'}, BREEZE_ID='streamtutor-breeze2',
+                                 CUDA_URL='http://127.0.0.1:8098')
         with mock.patch.object(launcher, 'load_fast_helper', return_value=helper), \
-             mock.patch.object(launcher.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+             mock.patch('scripts.prepare_audio_cpp_cuda_multi.prepare', return_value=self.root / 'config.json'):
             env = launcher.prepare_audio_routes()
         self.assertEqual(env['AUDIOCPP_BREEZE2_BASE_URL'], 'http://127.0.0.1:8099')
         self.assertEqual(env['original'], 'kept')
+
+    def test_launcher_enables_managed_route_for_registered_cuda_breeze(self):
+        helper = SimpleNamespace(ensure_cuda_server=mock.Mock(return_value={'models', 'streamtutor-breeze2'}),
+                                 startup_environment=mock.Mock(return_value={}), MULTI_IDS={'models'},
+                                 BREEZE_ID='streamtutor-breeze2', CUDA_URL='http://127.0.0.1:8098')
+        with mock.patch.object(launcher, 'load_fast_helper', return_value=helper), \
+             mock.patch('scripts.prepare_audio_cpp_cuda_multi.prepare', return_value=self.root / 'config.json'):
+            env = launcher.prepare_audio_routes()
+        self.assertEqual(env['AUDIOCPP_BREEZE2_BASE_URL'], helper.CUDA_URL)
+        self.assertEqual(env['STREAMTUTOR_MANAGED_BREEZE'], '1')
 
 
 if __name__ == '__main__':
