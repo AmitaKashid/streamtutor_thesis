@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self.send_json(200, {"status": "ok", "backend": getattr(self.server, 'backend', None)})
-        elif self.path == "/v1/models":
+        elif self.path in {"/v1/models", "/v1/models?include_params=true"}:
             self.send_json(200, {"data": [self.server.entry]})
         else:
             self.send_json(404, {"error": "unknown endpoint"})
@@ -142,6 +142,18 @@ class AudioCppEngineTest(unittest.TestCase):
 
     def collect(self, text="Hello there."):
         return list(self.engine.stream_text([StreamingTextChunk(text, flush=True)]))
+
+    def test_kokoro_speed_requires_declared_server_support(self):
+        self.server.entry = {"id": "streamtutor-tts", "family": "kokoro_tts", "task": "tts", "mode": "streaming"}
+        engine = AudioCppEngine(replace(self.cfg, family="kokoro_tts", speed=0.95))
+        with self.assertRaisesRegex(RuntimeError, "does not declare speech speed"):
+            engine.load()
+        self.server.entry["params"] = [{"name": "speed", "type": "float"}]
+        engine.load()
+        list(engine.stream_text([StreamingTextChunk("Hello.", flush=True)]))
+        self.assertEqual(self.server.requests[-1]["speed"], 0.95)
+        default = AudioCppEngine(replace(self.cfg, family="kokoro_tts"))
+        self.assertNotIn("speed", default._payload("Hello.", None))
 
     def test_registration_stream_format_and_pcm(self):
         self.engine.load()

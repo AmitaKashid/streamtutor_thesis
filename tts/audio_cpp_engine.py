@@ -26,6 +26,7 @@ import numpy as np
 import torch
 
 from tts.base_engine import BaseTTSEngine, StreamingTextChunk
+from tts.breeze_voice import REFERENCE_TEXT, BreezeVoiceStore
 
 
 class _StreamCancelled(Exception):
@@ -70,6 +71,7 @@ class AudioCppConfig:
     base_url: str = "http://127.0.0.1:8097"
     model: str = "streamtutor-tts"
     voice: str = ""
+    speed: float = 1.0
     sample_rate: int = 24000
     channels: int = 1
     family: str = ""
@@ -89,6 +91,10 @@ class AudioCppConfig:
             raise ValueError("AUDIOCPP_BASE_URL must not contain credentials")
         if not self.model.strip():
             raise ValueError("AUDIOCPP_MODEL must not be empty")
+        if not math.isfinite(self.speed) or not 0.5 <= self.speed <= 2.0:
+            raise ValueError("Kokoro speech speed must be between 0.5 and 2.0")
+        if self.speed != 1.0 and self.family != "kokoro_tts":
+            raise ValueError("Speech speed is only configured for Kokoro")
         if not 1000 <= self.sample_rate <= 384000:
             raise ValueError("AUDIOCPP_SAMPLE_RATE must be between 1000 and 384000")
         if self.channels not in (1, 2):
@@ -134,14 +140,16 @@ class AudioCppEngine(BaseTTSEngine):
         self._fallback_url = fallback_url
         self._cancel_event = None
         self._server_backend = None
-        # A request-local Breeze reference is learned from the first complete
-        # spoken phrase. It is never shared across turns or browser sessions.
+        # A request-local reference is only used by standalone engines that
+        # have not been attached to the application's synthetic voice store.
         self._breeze_reference: tuple[str, str] | None = None
+        self._breeze_voice_store: BreezeVoiceStore | None = None
 
     def for_request(self) -> "AudioCppEngine":
         # frontend_api caches engines across sessions; cancellation is per turn.
         result = AudioCppEngine(self.cfg, fallback_url=self._fallback_url)
         result._server_backend = self._server_backend
+        result._breeze_voice_store = self._breeze_voice_store
         return result
 
     def with_voice(self, voice: str, language: str) -> "AudioCppEngine":
@@ -150,7 +158,52 @@ class AudioCppEngine(BaseTTSEngine):
                                          options={**self.cfg.options, "language": language}),
                                 fallback_url=self._fallback_url)
         result._server_backend = self._server_backend
+        result._breeze_voice_store = self._breeze_voice_store
         return result
+
+    def use_breeze_voice_store(self, store: BreezeVoiceStore) -> None:
+        """Use a persistent synthetic identity across independent requests."""
+        self._breeze_voice_store = store
+
+    def prepare_breeze_voice(self) -> bool:
+        """Create the fixed reference during idle preparation, if necessary.
+
+        This must be called without holding a server lock: another request may
+        already be creating the reference and itself need that lock.
+        """
+        if (self.cfg.family != "breeze_tts" or self.cfg.task != "tts"
+                or self.cfg.voice or self._breeze_voice_store is None):
+            return True
+        if self._breeze_reference is not None:
+            return True
+
+        def build() -> bytes | None:
+            print("[BREEZE] Creating a reusable synthetic tutor voice.", flush=True)
+            pieces: list[np.ndarray] = []
+            frames = 0
+            for audio, rate in self._stream_segment_with_fallback(REFERENCE_TEXT, None):
+                if self._cancelled():
+                    return None
+                frames += len(audio)
+                if rate != 24000 or frames > 15 * 24000:
+                    raise RuntimeError("Breeze generated an invalid voice reference")
+                pieces.append(audio.copy())
+            if self._cancelled():
+                return None
+            if not pieces:
+                raise RuntimeError("Breeze generated no audio for the tutor voice")
+            samples = np.concatenate(pieces, axis=0)[:, 0]
+            pcm = np.clip(np.rint(samples * 32768.0), -32768, 32767).astype('<i2').tobytes()
+            output = io.BytesIO()
+            with wave.open(output, 'wb') as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(24000)
+                wav.writeframes(pcm)
+            return output.getvalue()
+
+        self._breeze_reference = self._breeze_voice_store.get_or_create(build, self._cancelled)
+        return self._breeze_reference is not None
 
     @property
     def buffer_segment_playback(self) -> bool:
@@ -192,6 +245,17 @@ class AudioCppEngine(BaseTTSEngine):
                     raise RuntimeError(f"audio.cpp model {self.cfg.model!r} must use task={self.cfg.task} and mode={self.cfg.mode}")
                 if self.cfg.family and entry.get("family") != self.cfg.family:
                     raise RuntimeError(f"audio.cpp model {self.cfg.model!r} has family {entry.get('family')!r}; expected {self.cfg.family!r}")
+                if self.cfg.speed != 1.0:
+                    # Non-default speed is supported only when the installed
+                    # model's own spec declares it. Never assume every TTS
+                    # family or older Kokoro model accepts this control.
+                    details = client.get(f"{self.cfg.base_url}/v1/models", params={"include_params": "true"})
+                    details.raise_for_status()
+                    item = next((m for m in details.json().get("data", [])
+                                 if isinstance(m, dict) and m.get("id") == self.cfg.model), {})
+                    params = item.get("params", [])
+                    if not isinstance(params, list) or not any(isinstance(p, dict) and p.get("name") == "speed" for p in params):
+                        raise RuntimeError("The installed Kokoro model does not declare speech speed support; set AUDIOCPP_KOKORO_SPEED=1 or install a compatible model.")
                 backend = health_data.get("backend")
                 self._server_backend = backend.strip().lower() if isinstance(backend, str) else None
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
@@ -227,6 +291,8 @@ class AudioCppEngine(BaseTTSEngine):
         }
         if self.cfg.mode == "streaming":
             payload["stream_format"] = "sse"
+        if self.cfg.speed != 1.0:
+            payload["speed"] = self.cfg.speed
         if self.cfg.options:
             payload["options"] = dict(self.cfg.options)
         if voice_prompt is not None:
@@ -427,6 +493,9 @@ class AudioCppEngine(BaseTTSEngine):
             yield from self._stream_segment(text, voice_prompt)
 
     def _stream_with_breeze_reference(self, text: str, voice_prompt):
+        if (self._breeze_voice_store is not None and voice_prompt is None
+                and not self.prepare_breeze_voice()):
+            return
         # Streaming remains incremental: audio is yielded as it arrives while
         # the first completed phrase is collected for later voice conditioning.
         capture = (self.cfg.family == "breeze_tts" and self.cfg.task == "tts"

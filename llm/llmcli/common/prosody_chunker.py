@@ -30,6 +30,12 @@ class ProsodyChunker:
     _abbreviation = re.compile(r"(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|eq)\.$", re.IGNORECASE)
     _initials = re.compile(r"(?:^|\s)(?:[a-z]\.){2,}$", re.IGNORECASE)
     _closing_punctuation = re.compile(r"([.!?,;:])[\"'\)\]\}*]*$")
+    # Avoid forcing a break immediately after a function word when a more
+    # meaningful boundary is only one word away. The hard limit still wins.
+    _weak_ending = re.compile(
+        r"(?:^|\s)(?:a|an|the|and|or|but|to|of|for|in|on|with|at|by|from|as|is|are|was|were)\s*$",
+        re.IGNORECASE,
+    )
 
     def __init__(self, cfg: ProsodyChunkerConfig):
         self.cfg = cfg
@@ -86,7 +92,8 @@ class ProsodyChunker:
 
         wait_s = (self.cfg.first_max_wait_s if not self._started and self.cfg.first_max_wait_s is not None
                   else self.cfg.max_wait_s)
-        if buf_len >= self._target_chars() and age >= wait_s:
+        if (buf_len >= self._target_chars() and age >= wait_s
+                and not self._weak_ending.search(self._buf)):
             return True
 
         return False

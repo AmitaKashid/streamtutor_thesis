@@ -47,6 +47,15 @@ class SpokenPhraseBoundaryTests(unittest.TestCase):
             self.assertEqual(list(chunker.feed(['Taylor now '])), ['Please ask Dr. Taylor'])
             self.assertEqual(chunker.flush(), 'now')
 
+    def test_timed_break_waits_one_more_word_after_a_weak_ending(self):
+        chunker = self.make_chunker(first_target_chars=9, max_chars=80, max_wait_s=0)
+        self.assertEqual(list(chunker.feed(['A tree is a '])), [])
+        self.assertEqual(list(chunker.feed(['model '])), ['A tree is a model'])
+
+    def test_hard_limit_still_prevents_unbounded_wait(self):
+        chunker = self.make_chunker(first_target_chars=50, max_chars=11, max_wait_s=0)
+        self.assertEqual(list(chunker.feed(['A tree is a '])), ['A tree is a'])
+
 
 if __name__ == '__main__':
     unittest.main()
