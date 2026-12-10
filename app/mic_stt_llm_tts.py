@@ -1169,18 +1169,21 @@ def run_llm_tts_pipeline(
         tts_selection in {"chatterbox", "chatterbox_stream"} or
         (tts_selection == "voxtral" and bool(getattr(tts_engine, "buffer_segment_playback", False)))
     ))
+    breeze_first = getattr(args, "browser_audio", False) and tts_selection == "breeze2"
     chunk_cfg = ProsodyChunkerConfig(
-        first_target_chars=min(args.chunk_first, 50) if short_first_phrase else args.chunk_first,
+        first_target_chars=(min(args.chunk_first, 42) if breeze_first else
+                            min(args.chunk_first, 50) if short_first_phrase else args.chunk_first),
         later_target_chars=min(args.chunk_mid, 90) if buffered_qwen else args.chunk_mid,
         min_sentence_chars=45,
         min_comma_chars=60,
-        first_min_sentence_chars=(20 if short_first_phrase else 28) if getattr(args, "browser_audio", False) else None,
-        first_min_comma_chars=(40 if short_first_phrase else 50) if getattr(args, "browser_audio", False) else None,
+        first_min_sentence_chars=(24 if breeze_first else 20 if short_first_phrase else 28) if getattr(args, "browser_audio", False) else None,
+        first_min_comma_chars=(38 if breeze_first else 40 if short_first_phrase else 50) if getattr(args, "browser_audio", False) else None,
         # Prepare the second aligned phrase while the first is playing.
         second_target_chars=(75 if buffered_qwen else 110) if getattr(args, "browser_audio", False) else None,
         second_max_chars=(95 if buffered_qwen else 150) if getattr(args, "browser_audio", False) else None,
         max_chars=min(args.chunk_later, 110) if buffered_qwen else args.chunk_later,
         max_wait_s=args.chunk_wait,
+        first_max_wait_s=min(args.chunk_wait, 0.20) if breeze_first else None,
     )
     chunker = ProsodyChunker(chunk_cfg)
     
@@ -1637,7 +1640,7 @@ def run_llm_tts_pipeline(
                     # Each web streaming engine accepts one flushed text
                     # segment per request. Associate it with the first PCM
                     # packet to preserve playback-synchronized text.
-                    for segment_index, text_event in enumerate(queued_text_events()):
+                    for segment_index, (text_event, queued_at) in enumerate(queued_text_events()):
                         if playback.interrupted.is_set():
                             break
                         text = text_event.text
@@ -1656,6 +1659,7 @@ def run_llm_tts_pipeline(
                         segment_samples = 0
                         last_caption_samples = 0
                         segment_synth_started = perf_counter()
+                        segment_queue_s = max(0.0, segment_synth_started - queued_at)
                         if first_tts_synth_start_t is None:
                             first_tts_synth_start_t = segment_synth_started
                         segment_first_audio_s = None
@@ -1674,6 +1678,9 @@ def run_llm_tts_pipeline(
                                     raise RuntimeError("Sample rate changed within a speech segment")
                                 segment_sample_rate = sr
                                 if first_packet:
+                                    if (tts_selection == "breeze2"
+                                            and getattr(tts_engine, '_server_backend', None) == "cpu"):
+                                        emit({"type": "tts_preparation", "model": "breeze2", "status": "cpu"})
                                     wants_acoustic = getattr(args, "audio_cpp_captions", None) == "acoustic"
                                     emit({"type": "audio_segment_start", "turn_id": evaluation_turn_id,
                                           "segment_id": segment_id, "text": text,
@@ -1713,7 +1720,7 @@ def run_llm_tts_pipeline(
                         if immediate_audio and segment_sample_rate and segment_samples:
                             duration = segment_samples / segment_sample_rate
                             print(f"[TTS SYNTHESIS {segment_index + 1}] chars={len(text.strip())} "
-                                  f"first_s={segment_first_audio_s:.3f} total_s={elapsed:.3f} "
+                                  f"queue_s={segment_queue_s:.3f} first_s={segment_first_audio_s:.3f} total_s={elapsed:.3f} "
                                   f"audio_s={duration:.3f} rtf={elapsed / duration:.3f}", flush=True)
                         if immediate_audio and not playback.interrupted.is_set():
                             emit({"type": "audio_segment_end", "turn_id": evaluation_turn_id,
@@ -1726,7 +1733,7 @@ def run_llm_tts_pipeline(
                             queue_for_alignment((text, audio, segment_sample_rate))
                 else:
                     for chunk_np, sr in tts_engine.stream_text(
-                        queued_text_events(), voice_prompt=voice_prompt, config=None,
+                        (event for event, _ in queued_text_events()), voice_prompt=voice_prompt, config=None,
                     ):
                         if playback.interrupted.is_set():
                             break
@@ -1757,11 +1764,12 @@ def run_llm_tts_pipeline(
             model_events = text_event_iter()
             try:
                 for text_event in model_events:
+                    queued_at = perf_counter()
                     while not (playback.interrupted.is_set() or worker_failed.is_set()):
                         if worker_done.is_set():
                             raise RuntimeError("Streaming TTS stopped before text generation finished")
                         try:
-                            text_events.put(text_event, timeout=0.05)
+                            text_events.put((text_event, queued_at), timeout=0.05)
                             break
                         except queue.Full:
                             continue

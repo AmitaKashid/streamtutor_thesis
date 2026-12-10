@@ -43,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.send_json(200, {"status": "ok"})
+            self.send_json(200, {"status": "ok", "backend": getattr(self.server, 'backend', None)})
         elif self.path == "/v1/models":
             self.send_json(200, {"data": [self.server.entry]})
         else:
@@ -59,6 +59,9 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1.3)
         if self.server.mode == "http_error":
             self.send_json(503, {"error": "server_busy"})
+            return
+        if self.server.mode == "cuda_oom":
+            self.send_json(500, {"error": "CUDA out of memory"})
             return
         if self.server.mode in {"busy_then_ok", "always_busy", "busy_after_audio"}:
             if self.server.mode != "busy_then_ok" or len(self.server.requests) <= 2:
@@ -351,6 +354,44 @@ class AudioCppEngineTest(unittest.TestCase):
         with wave.open(io.BytesIO(base64.b64decode(second['voice_ref']['data'])), 'rb') as wav:
             self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getnframes()), (24000, 1, 24000))
         self.assertNotIn('voice_ref', third)
+
+    def test_breeze_retries_an_oom_on_cpu_only_before_any_audio(self):
+        self.server.entry = {'id': 'streamtutor-breeze2', 'family': 'breeze_tts',
+                             'task': 'tts', 'mode': 'streaming'}
+        self.server.mode = 'cuda_oom'
+        cpu = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        cpu.daemon_threads = True
+        cpu.entry, cpu.mode, cpu.requests = self.server.entry, 'ok', []
+        cpu.backend = 'cpu'
+        cpu.request_started, cpu.first_sent, cpu.release_first, cpu.sent_all = (
+            threading.Event() for _ in range(4))
+        cpu.events = self.server.events
+        thread = threading.Thread(target=cpu.serve_forever, daemon=True)
+        thread.start()
+        try:
+            cfg = replace(self.cfg, model='streamtutor-breeze2', family='breeze_tts', voice='')
+            engine = AudioCppEngine(cfg, fallback_url=f'http://127.0.0.1:{cpu.server_port}').for_request()
+            engine._server_backend = 'cuda'
+            engine._breeze_reference = ('reference-audio', 'Earlier phrase.')
+            chunks = list(engine.stream_text([StreamingTextChunk('Next phrase.', flush=True)]))
+            self.assertEqual(len(chunks), 2)
+            self.assertEqual(engine._server_backend, 'cpu')
+            self.assertTrue(engine.buffer_segment_playback)
+            self.assertEqual(cpu.requests[0]['options']['reference_text'], 'Earlier phrase.')
+            self.assertEqual(cpu.requests[0]['voice_ref']['data'], 'reference-audio')
+        finally:
+            cpu.shutdown(); cpu.server_close(); thread.join(timeout=2)
+
+    def test_breeze_does_not_repeat_audio_when_cuda_fails_mid_segment(self):
+        cfg = replace(self.cfg, model='streamtutor-breeze2', family='breeze_tts', voice='')
+        engine = AudioCppEngine(cfg, fallback_url='http://127.0.0.1:12345')
+        engine._server_backend = 'cuda'
+        self.server.events = [audio_event([1, 2]), {'type': 'error', 'error': {'message': 'CUDA out of memory'}}]
+        stream = engine.stream_text([StreamingTextChunk('Do not repeat.', flush=True)])
+        self.assertEqual(next(stream)[0].shape, (2, 1))
+        with self.assertRaisesRegex(RuntimeError, 'out of memory'):
+            next(stream)
+        self.assertEqual(engine.cfg.base_url, self.cfg.base_url)
 
     def test_interrupted_breeze_phrase_is_never_used_as_a_reference(self):
         engine = AudioCppEngine(AudioCppConfig(base_url=self.cfg.base_url, family='breeze_tts'))

@@ -18,6 +18,7 @@ class ProsodyChunkerConfig:
     second_max_chars: int | None = None
     max_chars: int = 260
     max_wait_s: float = 0.5
+    first_max_wait_s: float | None = None
 
 
 class ProsodyChunker:
@@ -83,7 +84,9 @@ class ProsodyChunker:
         if buf_len >= max_chars:
             return True
 
-        if buf_len >= self._target_chars() and age >= self.cfg.max_wait_s:
+        wait_s = (self.cfg.first_max_wait_s if not self._started and self.cfg.first_max_wait_s is not None
+                  else self.cfg.max_wait_s)
+        if buf_len >= self._target_chars() and age >= wait_s:
             return True
 
         return False

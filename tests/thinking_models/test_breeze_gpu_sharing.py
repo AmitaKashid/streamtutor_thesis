@@ -61,6 +61,17 @@ class SharingTests(unittest.TestCase):
         self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CPU_URL)
         self.assertEqual(self.host.ready, {8095, 8096})
 
+    def test_logged_4565_mib_is_eligible_for_the_new_768_mib_reserve(self):
+        self.host.free = 4565
+        self.host.required_mib = lambda: 3620 + 768
+        self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CUDA_URL)
+
+    def test_reserve_is_still_enforced(self):
+        self.host.free = 4387
+        self.host.required_mib = lambda: 3620 + 768
+        self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CPU_URL)
+        self.assertEqual(self.host.ready, {8095, 8096})
+
     def test_partial_pause_failure_restores_only_journalled_services(self):
         self.host.failure = 8096
         self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CPU_URL)
@@ -111,6 +122,13 @@ class SharingTests(unittest.TestCase):
         self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CPU_URL)
         self.assertNotIn('unload', self.host.actions)
 
+    def test_second_question_keeps_inflight_breeze_gpu_claim(self):
+        self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CUDA_URL)
+        self.busy = True
+        self.manager.register('two', lambda: True)
+        self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CUDA_URL)
+        self.assertTrue(self.manager._sessions['one'][2])
+
     def test_running_warmup_blocks_transcription_start_even_before_breeze_is_loaded(self):
         locked = threading.Event()
         release = threading.Event()
@@ -143,6 +161,46 @@ class SharingTests(unittest.TestCase):
         self.host.actions.clear()
         self.manager.close()
         self.assertLess(self.host.actions.index('unload'), self.host.actions.index(('start', 8095)))
+        self.assertEqual(self.host.ready, {8095, 8096})
+
+    def test_prepared_selection_is_adopted_by_real_turn_while_server_is_busy(self):
+        cancelled = threading.Event()
+        self.assertTrue(self.manager.prepare_breeze('one', 'faster-whisper', 'warm', cancelled))
+        locked, release = threading.Event(), threading.Event()
+        def reserve_server():
+            with self.server:
+                locked.set()
+                release.wait(timeout=2)
+        worker = threading.Thread(target=reserve_server)
+        worker.start()
+        self.assertTrue(locked.wait(timeout=1))
+        try:
+            self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CUDA_URL)
+            self.manager.cancel_preparation('one', 'warm')
+            self.assertTrue(self.manager._sessions['one'][2])
+        finally:
+            release.set()
+            worker.join(timeout=2)
+
+    def test_cancelled_preparation_restores_previous_session_claim(self):
+        self.manager.select('one', 'faster-whisper', 'qwen3')
+        self.assertTrue(self.manager.prepare_breeze('one', 'faster-whisper', 'warm', threading.Event()))
+        self.manager.cancel_preparation('one', 'old-token')
+        self.assertTrue(self.manager._sessions['one'][2])
+        self.manager.cancel_preparation('one', 'warm')
+        self.assertEqual(self.manager._sessions['one'][:3], ('faster-whisper', 'qwen3', False))
+
+    def test_failed_preparation_cools_down_gpu_but_stale_failure_does_not(self):
+        self.assertTrue(self.manager.prepare_breeze('one', 'faster-whisper', 'warm', threading.Event()))
+        self.manager.fail_preparation('one', 'old-token')
+        self.assertEqual(self.manager._breeze_failed_until, 0)
+        self.manager.fail_preparation('one', 'warm')
+        self.assertGreater(self.manager._breeze_failed_until, 0)
+        self.assertEqual(self.manager.select('one', 'faster-whisper', 'breeze2'), CPU_URL)
+
+    def test_transiently_busy_session_defers_warmup(self):
+        self.busy = True
+        self.assertIsNone(self.manager.prepare_breeze('one', 'faster-whisper', 'warm', threading.Event()))
         self.assertEqual(self.host.ready, {8095, 8096})
 
 
