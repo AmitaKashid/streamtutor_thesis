@@ -25,12 +25,19 @@ class ReferenceUnavailable(Exception):
 class RuntimeJudgeService:
     def __init__(self, db_path: str | Path, evaluator: Callable[[EvaluationRequest], tuple[int, str]],
                  *, queue_limit: int = 32, max_attempts: int = 2, poll_interval: float = 0.10,
-                 autostart: bool = True):
+                 autostart: bool = True, readiness: Callable[[], bool] | None = None,
+                 readiness_interval: float = 5.0):
         self.db_path = str(db_path)
         self.evaluator = evaluator
         self.queue_limit = queue_limit
         self.max_attempts = max_attempts
         self.poll_interval = poll_interval
+        if readiness_interval <= 0:
+            raise ValueError('readiness_interval must be positive')
+        self.readiness = readiness
+        self.readiness_interval = readiness_interval
+        self.readiness_state = 'unknown' if readiness is not None else 'not_required'
+        self._next_readiness_check = 0.0
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
@@ -45,6 +52,10 @@ class RuntimeJudgeService:
               CREATE TABLE IF NOT EXISTS attempts (
                 id TEXT NOT NULL, number INTEGER NOT NULL, elapsed_s REAL NOT NULL,
                 status TEXT NOT NULL, reason TEXT, PRIMARY KEY(id,number)
+              );
+              CREATE TABLE IF NOT EXISTS availability_events (
+                id TEXT NOT NULL, occurred_at REAL NOT NULL, elapsed_s REAL NOT NULL,
+                reason TEXT NOT NULL
               );
             ''')
             # A previously running attempt may have been interrupted by a process crash.
@@ -90,6 +101,7 @@ class RuntimeJudgeService:
                     status = 'queued' if allowed and backlog < self.queue_limit else 'skipped'
                     if allowed and status == 'skipped':
                         reason = 'queue_full'
+                        print('[JUDGE V1] Evaluation skipped: the local judge queue is full.', flush=True)
                     db.execute('INSERT INTO evaluations(id,payload_hash,payload,status,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
                                (key,request.payload_hash,payload,status,None if status == 'queued' else reason,now,now))
                     return key, status
@@ -97,8 +109,31 @@ class RuntimeJudgeService:
                 # No work should be silently declared queued if persistence fails.
                 return key, f'error:{type(exc).__name__}'
 
+    def _ready(self, *, force: bool = False) -> bool:
+        if self.readiness is None:
+            return True
+        now = time.monotonic()
+        if not force and now < self._next_readiness_check:
+            return self.readiness_state == 'ready'
+        try:
+            ready = bool(self.readiness())
+        except Exception:
+            ready = False
+        next_state = 'ready' if ready else 'waiting'
+        if next_state != self.readiness_state:
+            if ready:
+                print('[JUDGE V1] FARE is ready; queued evaluations can resume.', flush=True)
+            else:
+                print('[JUDGE V1] Waiting for FARE; eligible evaluations remain queued locally.', flush=True)
+        self.readiness_state = next_state
+        self._next_readiness_check = time.monotonic() + self.readiness_interval
+        return ready
+
     def _run(self):
         while not self._stop.is_set():
+            if not self._ready():
+                self._stop.wait(self.readiness_interval)
+                continue
             row = None
             with self._lock:
                 try:
@@ -131,6 +166,17 @@ class RuntimeJudgeService:
             except Exception as exc:
                 score, feedback = None, None
                 status, reason = 'error', f'{type(exc).__name__}: {str(exc)[:240]}'
+            if status == 'error' and self.readiness is not None and not self._ready(force=True):
+                # The judge disappeared after the readiness check. Keep this
+                # immutable payload queued without consuming a scoring attempt.
+                with self._lock:
+                    with self._connect() as db:
+                        db.execute('INSERT INTO availability_events VALUES(?,?,?,?)',
+                                   (row['id'], time.time(), time.perf_counter() - started, reason))
+                        db.execute("UPDATE evaluations SET status='queued', reason=?, updated_at=? WHERE id=?",
+                                   ('judge_unavailable', time.time(), row['id']))
+                self._stop.wait(self.readiness_interval)
+                continue
             elapsed = time.perf_counter() - started
             attempt = row['attempts'] + 1
             retry = status not in ('valid', 'skipped') and attempt < self.max_attempts

@@ -22,12 +22,13 @@ class SpeechCatalogTest(unittest.TestCase):
 
     def test_existing_names_map_to_expected_models_and_modes(self):
         models = load_catalog()
-        self.assertEqual(list(models), ['kokoro', 'chatterbox', 'chatterbox_stream', 'voxtral', 'qwen3'])
+        self.assertEqual(list(models), ['kokoro', 'chatterbox', 'chatterbox_stream', 'voxtral', 'qwen3', 'breeze2'])
         self.assertEqual(models['kokoro'].server_model, 'streamtutor-tts')
         self.assertEqual(models['chatterbox'].mode, 'offline')
         self.assertEqual(models['voxtral'].family, 'voxtral_tts')
         self.assertEqual(models['qwen3'].family, 'qwen3_tts')
-        self.assertEqual(len({m.server_model for m in models.values()}), 4)
+        self.assertEqual(models['breeze2'].family, 'breeze_tts')
+        self.assertEqual(len({m.server_model for m in models.values()}), 5)
         self.assertNotIn('audio_cpp', models)
         segment_model = get_model('chatterbox_stream')
         self.assertEqual(segment_model.server_model, models['chatterbox'].server_model)

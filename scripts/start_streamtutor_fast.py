@@ -29,6 +29,8 @@ MODEL_SPECS = {
     "streamtutor-voxtral": ("voxtral_tts", "tts", "streaming"),
 }
 MULTI_IDS = set(MODEL_SPECS)
+BREEZE_ID = "streamtutor-breeze2"
+BREEZE_SPEC = ("breeze_tts", "tts", "streaming")
 ROUTED_MODELS = ("kokoro", "chatterbox", "chatterbox_stream", "voxtral", "qwen3")
 
 
@@ -49,10 +51,11 @@ def inspect_cuda_server() -> set[str]:
     if not isinstance(data, list):
         raise RuntimeError("The CUDA server did not return a valid model list.")
     models = {item.get("id"): item for item in data if isinstance(item, dict) and isinstance(item.get("id"), str)}
-    if set(models) not in ({QWEN_ID}, MULTI_IDS):
+    if set(models) not in ({QWEN_ID}, MULTI_IDS, MULTI_IDS | {BREEZE_ID}):
         raise RuntimeError("The server on port 8098 does not contain the expected StreamTutor TTS models.")
     for model_id, item in models.items():
-        if (item.get("family"), item.get("task"), item.get("mode")) != MODEL_SPECS[model_id]:
+        expected = BREEZE_SPEC if model_id == BREEZE_ID else MODEL_SPECS[model_id]
+        if (item.get("family"), item.get("task"), item.get("mode")) != expected:
             raise RuntimeError(f"The CUDA server's {model_id} family, task or mode is incompatible.")
     return set(models)
 
@@ -65,7 +68,7 @@ def port_listening() -> bool:
         return False
 
 
-def ensure_cuda_server(project: Path) -> set[str]:
+def ensure_cuda_server(project: Path, config_path: Path | None = None) -> set[str]:
     if port_listening():
         try:
             models = inspect_cuda_server()
@@ -76,6 +79,8 @@ def ensure_cuda_server(project: Path) -> set[str]:
 
     script = project / "scripts" / "start_audio_cpp_cuda_multi.ps1"
     command = ["powershell.exe", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    if config_path is not None:
+        command.extend(["-ConfigPath", str(config_path)])
     subprocess.Popen(command, cwd=project, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     print("[CUDA] Starting audio.cpp in a separate window; waiting for its health check...", flush=True)
     deadline = time.monotonic() + 45
@@ -102,7 +107,7 @@ def startup_environment(environ: dict[str, str], models: set[str]) -> dict[str, 
         "AUDIOCPP_PLAYBACK_BUFFER": "auto",
         "AUDIOCPP_IDLE_TIMEOUT_S": "900",
     })
-    if models == MULTI_IDS:
+    if MULTI_IDS.issubset(models):
         # These routes passed the local warm-synthesis probe. GPU headroom may
         # change at runtime. Voxtral did not pass the available-memory guard.
         for model in ("kokoro", "chatterbox", "chatterbox_stream"):

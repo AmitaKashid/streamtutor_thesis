@@ -1,9 +1,10 @@
 param(
-    [string]$InstallDir = (Join-Path $env:USERPROFILE "audio-cpp-streamtutor")
+    [string]$InstallDir = (Join-Path $env:USERPROFILE "audio-cpp-streamtutor"),
+    [string]$ConfigPath = ""
 )
 $ErrorActionPreference = "Stop"
 $server = Join-Path $InstallDir "bin\audiocpp_server.exe"
-$config = Join-Path $InstallDir "server.json"
+$config = if ($ConfigPath) { $ConfigPath } else { Join-Path $InstallDir "server.json" }
 $python = Join-Path $InstallDir "espeak-env\Scripts\python.exe"
 foreach ($path in @($server, $config, $python)) {
     if (-not (Test-Path -LiteralPath $path)) {

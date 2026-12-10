@@ -72,7 +72,7 @@ def configure():
         "LLMTUTOR_JUDGE_V1": "1",
         "LLMTUTOR_JUDGE_URL": "http://127.0.0.1:8004",
         "LLMTUTOR_JUDGE_V3_EVALUATOR":
-            "judge.runtime_scalar_adapter_v3:make_runtime_scalar_v3_adapter",
+            "judge.runtime_scalar_adapter_v3:make_deferred_runtime_scalar_v3_adapter",
         "LLMTUTOR_RUBRIC_V3_PATH": str(RUBRIC),
         "LLMTUTOR_REFERENCE_REGISTRY_JSON": str(REGISTRY),
         "LLMTUTOR_JUDGE_RUBRIC_SHA256": rubric.sha256,
@@ -256,13 +256,13 @@ def serve():
     configure()
 
     from judge.runtime_scalar_adapter_v3 import (
-        make_runtime_scalar_v3_adapter,
+        make_deferred_runtime_scalar_v3_adapter,
     )
 
-    # Fail before starting FastAPI if FARE or hashes are invalid.
-    make_runtime_scalar_v3_adapter()
+    # Validate the frozen artifacts before serving, even when FARE is queued.
+    make_deferred_runtime_scalar_v3_adapter()
 
-    print("[PASS] FARE adapter ready")
+    print("[PASS] FARE adapter configuration verified; remote readiness is checked in the background")
     print("[STARTING] Delivery-gated FastAPI")
 
     import uvicorn

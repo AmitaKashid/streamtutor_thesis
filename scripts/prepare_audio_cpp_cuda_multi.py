@@ -19,6 +19,8 @@ from tts.audio_cpp_catalog import load_catalog
 CPU_NAME = "server.json"
 QWEN_NAME = "server-cuda-qwen3.json"
 MULTI_NAME = "server-cuda-multi.json"
+BREEZE_MULTI_NAME = "server-cuda-multi-breeze2.json"
+BREEZE_NAME = "server-breeze2-cpu.json"
 MODEL_IDS = ("kokoro", "chatterbox", "voxtral", "qwen3")
 
 
@@ -76,6 +78,35 @@ def prepare(install_dir: Path) -> Path:
     result = build_multi_config(cpu, qwen, root)
     # Existing custom configs are never overwritten; identical reruns are safe.
     write_config(target, result)
+    # Keep the existing configuration intact. Breeze is optional: its large
+    # download must not delay the rest of the tutor on a first installation.
+    breeze_path = root / BREEZE_NAME
+    if breeze_path.is_file():
+        try:
+            breeze = read_configuration(breeze_path)
+            entries = [e for e in breeze.get("models", []) if isinstance(e, dict)
+                       and e.get("id") == "streamtutor-breeze2"]
+            if len(entries) != 1:
+                raise ValueError("The Breeze configuration must contain exactly one Breeze model.")
+            entry = copy.deepcopy(entries[0])
+            spec = load_catalog()["breeze2"]
+            if any(entry.get(key) != getattr(spec, key) for key in ("family", "task", "mode")):
+                raise ValueError("The Breeze model does not match the tutor catalog.")
+            model_path = Path(entry.get("path", "")).expanduser()
+            if not model_path.is_absolute():
+                model_path = root / model_path
+            if not model_path.is_file():
+                raise ValueError(f"Breeze model file not found: {model_path}")
+            entry["path"] = str(model_path.resolve())
+            extended = copy.deepcopy(result)
+            extended["models"].append(entry)
+            extended_target = root / BREEZE_MULTI_NAME
+            write_config(extended_target, extended)
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            print(f"[BREEZE] CUDA config unavailable: {exc}. The four-model config is unchanged.",
+                  file=sys.stderr, flush=True)
+        else:
+            target = extended_target
     return target
 
 

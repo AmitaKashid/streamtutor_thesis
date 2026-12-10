@@ -37,6 +37,10 @@ class RuntimeScalarV3Adapter:
         self.judge = judge
         self.references = dict(references)
 
+    def is_ready(self) -> bool:
+        """Check only the remote judge, never on the tutoring thread."""
+        return self.judge.llm.healthcheck()
+
     def __call__(self, request: EvaluationRequest) -> tuple[int, str]:
         reference = self.references.get(request.question_text.strip())
         if not reference:
@@ -61,7 +65,7 @@ class RuntimeScalarV3Adapter:
         return parsed["score"], parsed["feedback"]
 
 
-def make_runtime_scalar_v3_adapter() -> RuntimeScalarV3Adapter:
+def make_runtime_scalar_v3_adapter(*, require_health: bool = True) -> RuntimeScalarV3Adapter:
     """Fail closed unless every required artifact is explicitly configured."""
     rubric = os.environ["LLMTUTOR_RUBRIC_V3_PATH"]
     reference_path = os.environ["LLMTUTOR_REFERENCE_REGISTRY_JSON"]
@@ -76,7 +80,7 @@ def make_runtime_scalar_v3_adapter() -> RuntimeScalarV3Adapter:
         raise ValueError("runtime scalar-v3 prompt-builder SHA256 differs from configured provenance")
     references = exact_reference_registry(reference_path)
     provider = RemoteHTTPProvider(base_url=server, connect_timeout=5.0, read_timeout=180.0)
-    if not provider.healthcheck():
+    if require_health and not provider.healthcheck():
         raise RuntimeError("FARE judge endpoint failed health check")
     judge = ScalarJudgeV3(
         provider, model_id="fare_20b_q4", quantization="Q4_K_M",
@@ -85,3 +89,8 @@ def make_runtime_scalar_v3_adapter() -> RuntimeScalarV3Adapter:
         rubric_path=rubric, declared_generation_config=GENERATION,
     )
     return RuntimeScalarV3Adapter(judge, references)
+
+
+def make_deferred_runtime_scalar_v3_adapter() -> RuntimeScalarV3Adapter:
+    """Validate the frozen protocol now; defer remote readiness to the worker."""
+    return make_runtime_scalar_v3_adapter(require_health=False)

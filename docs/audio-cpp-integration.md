@@ -347,3 +347,51 @@ Upstream references: [server API](https://github.com/0xShug0/audio.cpp/blob/v0.9
 [Voxtral model](https://github.com/0xShug0/audio.cpp/blob/v0.9.7/docs/models/voxtral_tts.md),
 [Qwen3 TTS model](https://github.com/0xShug0/audio.cpp/blob/v0.9.7/docs/models/qwen3_tts.md),
 and [Chatterbox model](https://github.com/0xShug0/audio.cpp/blob/v0.9.7/docs/tts.md#chatterbox).
+
+## BreezeTTS 2 on the desktop GPU
+
+`Start_StreamTutor.cmd` starts the existing resume supervisor. It reuses active
+cluster jobs rather than cancelling them. If Breeze's verified weights were
+installed before startup, the supervisor prepares a separate
+`server-cuda-multi-breeze2.json` and starts one CUDA audio.cpp server on port
+8098. The original CPU, Qwen and four-model configs are not overwritten. If
+installation finishes for the first time in the background, restart the
+supervisor and its service windows to enable the five-model CUDA config.
+A pre-existing four-model server is reused without replacement and Breeze
+remains on CPU until the server is restarted.
+
+With managed Breeze enabled, Mega-ASR and Parakeet start when selected. On an
+existing installation their already-running, verified services may be paused
+for Breeze only when no tracked session selects them, neither is handling an
+established connection, and the managed CUDA server is idle. The app verifies
+the server process/config and checks free GPU memory after evicting an idle TTS
+model. The threshold is the model-file size plus 1024 MiB; it is a heuristic,
+not a reservation, and other software can change free memory at any time. If
+these checks cannot pass, Breeze uses the existing CPU server on port 8099 and
+the API log explains why. An STT service paused by this process is started
+again when selected; a normal API shutdown also attempts restoration. Other
+sessions can prevent eviction or service changes. Selecting an STT that needs
+GPU memory may require waiting for another session using Breeze to finish.
+Turn the microphone off before changing the transcription model.
+
+Breeze sends PCM chunks while a phrase is synthesized and the browser follows
+the audio clock. Within each turn, the first complete, sufficiently long phrase
+becomes a reference for the following phrases. References are kept in memory
+and are never shared between sessions or saved to disk. A new turn may design a
+new voice; a fixed voice across separate turns would require an explicitly
+chosen, consented reference. The selected STT and TTS, server route, caption
+mode, and browser buffering are printed under `[FRONTEND CONFIG APPLIED]`.
+Selecting Breeze alone does not prewarm it: that browser message does not
+include the chosen STT model. Once the full configuration is applied, starting
+the microphone can warm Breeze while the user is idle. A first typed question
+or a model change may still pay model-loading time.
+
+The 8 December local CUDA probe produced 3.44 s and 3.52 s of audio in 1.81 s
+and 2.06 s respectively after warmup, with the same reference for phrase 2.
+The listener described these two phrases as natural and consistent. This is a
+small local test, not a guarantee of audible first-response time, sustained
+real-time performance under STT load, voice quality across all text, or latency
+in the browser. Measure the actual tutor response including retrieval, LLM,
+model loading, transfer and playback. The CPU route is substantially slower.
+Breeze model weights are research/non-commercial; verify their license for the
+intended use before distribution or deployment.

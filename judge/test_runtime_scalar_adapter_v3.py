@@ -1,9 +1,15 @@
 """Adapter tests with stubbed external provider: no GPU or remote endpoint required."""
 import importlib
+import hashlib
+import inspect
+import json
+import os
 import sys
+import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import patch, Mock
 from judge.runtime_service_v1 import ReferenceUnavailable
 from judge.runtime_contract_v1 import EvaluationRequest, TurnOutcome, CONTRACT_VERSION
 
@@ -13,6 +19,10 @@ class StubJudge:
     def evaluate_dimension(self, **kwargs):
         self.calls.append(kwargs)
         return {"status":"valid", "result":{"score":4,"feedback":"Evidence supports the response"}}
+
+
+def frozen_prompt_stub():
+    return 'frozen'
 
 
 class AdapterTests(unittest.TestCase):
@@ -56,5 +66,32 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((4,'Evidence supports the response'),adapter(self.request()))
         self.assertEqual(m.calls[0]['reference_answer'],'Entropy is a measure of uncertainty.')
         self.assertEqual(m.calls[0]['dimension'],'correctness')
+
+    def test_deferred_factory_validates_artifacts_without_requiring_judge_health(self):
+        provider=types.SimpleNamespace(healthcheck=Mock(return_value=False))
+        fake_scalar=types.ModuleType('judge.scalar_evaluator_v3')
+        fake_scalar.build_scalar_prompt_v3=frozen_prompt_stub
+        digest=hashlib.sha256(inspect.getsource(frozen_prompt_stub).encode('utf-8')).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            registry=Path(tmp)/'references.json'
+            registry.write_text(json.dumps({'Question?':'Reference'}),encoding='utf-8')
+            env={'LLMTUTOR_RUBRIC_V3_PATH':'rubric.json',
+                 'LLMTUTOR_REFERENCE_REGISTRY_JSON':str(registry),
+                 'LLMTUTOR_JUDGE_URL':'http://127.0.0.1:8004',
+                 'LLMTUTOR_JUDGE_RUBRIC_SHA256':'a'*64,
+                 'LLMTUTOR_JUDGE_PROMPT_SHA256':digest}
+            with patch.dict(os.environ,env), patch.dict(sys.modules,{'judge.scalar_evaluator_v3':fake_scalar}), \
+                 patch.object(self.module,'load_frozen_rubric',return_value=types.SimpleNamespace(sha256='a'*64)), \
+                 patch.object(self.module,'RemoteHTTPProvider',return_value=provider), \
+                 patch.object(self.module,'ScalarJudgeV3',side_effect=lambda llm,**kw:types.SimpleNamespace(llm=llm)):
+                with self.assertRaisesRegex(RuntimeError,'failed health check'):
+                    self.module.make_runtime_scalar_v3_adapter()
+                provider.healthcheck.reset_mock()
+                adapter=self.module.make_deferred_runtime_scalar_v3_adapter()
+                provider.healthcheck.assert_not_called()
+                self.assertFalse(adapter.is_ready())
+                with patch.dict(os.environ,{'LLMTUTOR_JUDGE_RUBRIC_SHA256':'b'*64}):
+                    with self.assertRaisesRegex(ValueError,'rubric SHA256'):
+                        self.module.make_deferred_runtime_scalar_v3_adapter()
 
 if __name__=='__main__': unittest.main()

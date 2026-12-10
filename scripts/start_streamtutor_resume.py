@@ -7,6 +7,7 @@ connects each endpoint when ready. It starts Phase 2 with --reuse-stack.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -23,6 +24,8 @@ import urllib.request
 
 ROOT = Path.cwd()
 POLL_SECONDS = 12
+BREEZE_PORT = 8099
+BREEZE_URL = f"http://127.0.0.1:{BREEZE_PORT}"
 LOGGED = {}
 LOG_LOCK = threading.Lock()
 SUBMIT_LOCK = threading.Lock()
@@ -109,28 +112,91 @@ def prepare_audio_routes():
     # launcher. Do not call its run() function (that runs the old cleanup).
     try:
         helper = load_fast_helper()
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "prepare_audio_cpp_cuda_multi.py")],
-            cwd=str(ROOT), check=False,
-        )
-        if result.returncode:
-            raise RuntimeError("CUDA configuration preparation failed")
-        models = helper.ensure_cuda_server(ROOT)
+        from scripts.prepare_audio_cpp_cuda_multi import prepare
+        config_path = prepare(Path.home() / "audio-cpp-streamtutor")
+        print(f"[CUDA] Prepared configuration: {config_path}", flush=True)
+        models = helper.ensure_cuda_server(ROOT, config_path=config_path)
         env = helper.startup_environment(os.environ, models)
-        if models == helper.MULTI_IDS:
+        if helper.MULTI_IDS.issubset(models):
             print("[TTS] CUDA: Qwen3, Kokoro, Chatterbox; CPU: Voxtral.", flush=True)
         else:
             print("[TTS] CUDA: Qwen3; CPU: other models.", flush=True)
+        env["STREAMTUTOR_BREEZE_CPU_URL"] = BREEZE_URL
+        if helper.BREEZE_ID in models:
+            env["AUDIOCPP_BREEZE2_BASE_URL"] = helper.CUDA_URL
+            env["STREAMTUTOR_MANAGED_BREEZE"] = "1"
+            print("[BREEZE] CUDA is registered; GPU resources will be checked when selected.", flush=True)
+        else:
+            env["AUDIOCPP_BREEZE2_BASE_URL"] = BREEZE_URL
+            env.pop("STREAMTUTOR_MANAGED_BREEZE", None)
+            print("[BREEZE] CPU route selected. Restart the launcher after Breeze installation to enable CUDA.", flush=True)
         return env
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"[TTS] CUDA setup unavailable: {exc}. Using CPU TTS for now.", flush=True)
         env = os.environ.copy()
+        env.pop("STREAMTUTOR_MANAGED_BREEZE", None)
         for model in ("KOKORO", "CHATTERBOX", "CHATTERBOX_STREAM", "VOXTRAL", "QWEN3"):
             env.pop(f"AUDIOCPP_{model}_BASE_URL", None)
         env.update({"AUDIOCPP_BASE_URL": "http://127.0.0.1:8097",
                     "AUDIOCPP_CAPTIONS": "acoustic", "AUDIOCPP_PLAYBACK_BUFFER": "auto",
-                    "AUDIOCPP_IDLE_TIMEOUT_S": "900"})
+                    "AUDIOCPP_IDLE_TIMEOUT_S": "900", "AUDIOCPP_BREEZE2_BASE_URL": BREEZE_URL})
         return env
+
+
+def breeze_server_ready():
+    """Only reuse a CPU audio.cpp server with the expected Breeze registration."""
+    health = json_at(BREEZE_PORT)
+    if health.get("status") != "ok" or health.get("backend") != "cpu":
+        return False
+    entries = json_at(BREEZE_PORT, "/v1/models").get("data", [])
+    if not isinstance(entries, list):
+        return False
+    return any(isinstance(entry, dict)
+               and (entry.get("id"), entry.get("family"), entry.get("task"), entry.get("mode"))
+               == ("streamtutor-breeze2", "breeze_tts", "tts", "streaming")
+               for entry in entries)
+
+
+def prepare_breeze_server(env):
+    """Install Breeze in the background without delaying the rest of the stack."""
+    from scripts.setup_audio_cpp_breeze import prepare
+
+    def reusable():
+        try:
+            return breeze_server_ready()
+        except (OSError, ValueError, TypeError, AttributeError, urllib.error.URLError):
+            return False
+
+    try:
+        if not is_free(BREEZE_PORT):
+            if reusable():
+                print("[BREEZE] Reusing the configured CPU speech server on port 8099.", flush=True)
+            else:
+                print("[BREEZE] Port 8099 is occupied by another or unready service; nothing was stopped.", flush=True)
+            return
+        print("[BREEZE] Preparing the 3.79 GB research/non-commercial model in the background.", flush=True)
+        config = prepare(Path.home() / "audio-cpp-streamtutor")
+        # Recheck after the potentially long download; never replace a listener.
+        if not is_free(BREEZE_PORT):
+            if reusable():
+                print("[BREEZE] Reusing the configured CPU speech server on port 8099.", flush=True)
+            else:
+                print("[BREEZE] Port 8099 became occupied during setup; nothing was stopped.", flush=True)
+            return
+        script = ROOT / "scripts" / "start_audio_cpp_windows.ps1"
+        new_window(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                    "-ConfigPath", str(config)], env=env)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if reusable():
+                print("[BREEZE] Registered on CPU. Refresh the browser to see BreezeTTS 2; "
+                      "model loading and synthesis still need a real test.", flush=True)
+                return
+            time.sleep(0.5)
+        print("[BREEZE] The server did not become ready; check its window for errors.", flush=True)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"[BREEZE] Setup failed: {exc}. Other services can still be used. "
+              "Relaunch to retry.", file=sys.stderr, flush=True)
 
 
 def read_job(cluster, job_id):
@@ -256,11 +322,9 @@ def watch_judge_and_start_api(env):
         elif process is not None:
             log_change("api", "[ERROR] Frontend API exited. Check its window; it will not be restarted automatically.")
             return
-        elif not healthy(8004):
-            log_change("api", "[WAIT] Frontend API needs the FARE judge on port 8004. Judge scoring remains enabled.")
         else:
             process = new_window([sys.executable, "-u", str(ROOT / "task5_acceptance.py"), "serve"], env=env)
-            log_change("api", "[START] Frontend API with FARE judge enabled; keep its window open.")
+            log_change("api", "[START] Frontend API; eligible evaluations queue while FARE is unavailable.")
         time.sleep(POLL_SECONDS)
 
 
@@ -278,17 +342,20 @@ def start_local_services(env):
     start_local("audio.cpp CPU TTS", 8097,
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(cpu_script)],
                 env=env)
-    mega = ROOT / "mega_asr_runtime"
-    start_local("Mega-ASR", 8095,
-                [mega / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "mega_asr_server:app",
-                 "--host", "127.0.0.1", "--port", "8095"], cwd=mega, env=venv_env(env, mega),
-                field="engine", expected="mega-asr")
-    parakeet = ROOT / "parakeet_runtime"
-    para_env = venv_env(env, parakeet)
-    para_env.update({"DEVICE": "cuda", "MODEL_PRECISION": "fp16", "TARGET_SR": "16000"})
-    start_local("Parakeet", 8096,
-                [parakeet / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "parakeet_service.main:app",
-                 "--host", "127.0.0.1", "--port", "8096"], cwd=parakeet, env=para_env, path="/healthz")
+    if env.get("STREAMTUTOR_MANAGED_BREEZE") == "1":
+        print("[STT] Mega-ASR and Parakeet start when selected, preserving GPU memory for Breeze.", flush=True)
+    else:
+        mega = ROOT / "mega_asr_runtime"
+        start_local("Mega-ASR", 8095,
+                    [mega / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "mega_asr_server:app",
+                     "--host", "127.0.0.1", "--port", "8095"], cwd=mega, env=venv_env(env, mega),
+                    field="engine", expected="mega-asr")
+        parakeet = ROOT / "parakeet_runtime"
+        para_env = venv_env(env, parakeet)
+        para_env.update({"DEVICE": "cuda", "MODEL_PRECISION": "fp16", "TARGET_SR": "16000"})
+        start_local("Parakeet", 8096,
+                    [parakeet / ".venv" / "Scripts" / "python.exe", "-m", "uvicorn", "parakeet_service.main:app",
+                     "--host", "127.0.0.1", "--port", "8096"], cwd=parakeet, env=para_env, path="/healthz")
     if is_free(3000):
         print("[START] Frontend; keep its window open.", flush=True)
         new_window(["npm.cmd", "run", "dev"], cwd=ROOT / "frontend", env=env)
@@ -297,6 +364,10 @@ def start_local_services(env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--api-only', action='store_true',
+                        help='Start only the API with normal audio routes; reuse the running supervisor')
+    args = parser.parse_args()
     if os.name != "nt":
         raise RuntimeError("Run this launcher on Windows.")
     required = ("frontend_api.py", "task5_acceptance.py", "scripts/start_all_models.py",
@@ -307,6 +378,19 @@ def main():
     if missing:
         raise RuntimeError("Run from the llmtutor folder. Missing files: " + ", ".join(missing))
     sys.path.insert(0, str(ROOT))
+    if args.api_only:
+        env = prepare_audio_routes()
+        if healthy(8001, field="ok", expected=True):
+            print("[REUSE] Frontend API is already responding on port 8001.", flush=True)
+            return
+        if not is_free(8001):
+            raise RuntimeError("Port 8001 is occupied but not healthy; no process was stopped.")
+        print("[START] Frontend API; eligible evaluations queue while FARE is unavailable. Keep this window open.", flush=True)
+        result = subprocess.run([sys.executable, '-u', str(ROOT / 'task5_acceptance.py'), 'serve'],
+                                cwd=str(ROOT), env=env, check=False)
+        if result.returncode:
+            raise RuntimeError(f"Frontend API exited with code {result.returncode}.")
+        return
     from scripts import start_all_models as cluster
 
     # Refuse duplicate supervisors. No existing process is stopped.
@@ -322,6 +406,7 @@ def main():
     print("[RESUME] The thinking-model launcher may also submit missing thinking jobs.", flush=True)
     env = prepare_audio_routes()
     start_local_services(env)
+    threading.Thread(target=prepare_breeze_server, args=(env,), daemon=True).start()
     for spec in LEGACY:
         threading.Thread(target=watch_legacy, args=(cluster, spec), daemon=True).start()
     threading.Thread(target=watch_judge_and_start_api, args=(env,), daemon=True).start()
@@ -329,7 +414,7 @@ def main():
     new_window([sys.executable, "-u", str(ROOT / "scripts" / "start_all_models.py"),
                 "--reuse-stack", "--wait-seconds", "14400"], env=env)
     print("[WEB] Open http://localhost:3000 once the frontend is ready.", flush=True)
-    print("[WEB] The API waits for FARE. Select a model after its endpoint is ready.", flush=True)
+    print("[WEB] FARE may remain queued; select a tutor model after its endpoint is ready.", flush=True)
     print("[RESUME] Keep this window and the service windows open.", flush=True)
     try:
         while True:
