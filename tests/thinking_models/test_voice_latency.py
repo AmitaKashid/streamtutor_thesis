@@ -36,6 +36,20 @@ def load_method_nodes(path, names, namespace):
 
 
 class VoiceLatencyTests(unittest.TestCase):
+    def test_short_first_breeze_phrase_flushes_at_a_word_boundary(self):
+        faster = ProsodyChunkerConfig(first_target_chars=42, max_wait_s=0.30,
+                                      first_max_wait_s=0.20, first_min_sentence_chars=24,
+                                      first_min_comma_chars=38)
+        baseline = ProsodyChunkerConfig(first_target_chars=42, max_wait_s=0.30)
+        source = 'A decision tree learns rules from the input data '
+        with patch('llm.llmcli.common.prosody_chunker.time.perf_counter', return_value=0):
+            early, old = ProsodyChunker(faster), ProsodyChunker(baseline)
+        with patch('llm.llmcli.common.prosody_chunker.time.perf_counter', return_value=0.21):
+            result = list(early.feed([source]))
+            self.assertEqual(list(old.feed([source])), [])
+        self.assertEqual(result, ['A decision tree learns rules from the input'])
+        self.assertEqual(early.flush(), 'data')
+
     def test_preview_warmup_is_registered_at_server_startup(self):
         tree = ast.parse((ROOT / 'frontend_api.py').read_text(encoding='utf-8'))
         node = copy.deepcopy(next(n for n in tree.body if isinstance(n, ast.FunctionDef)

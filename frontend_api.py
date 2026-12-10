@@ -640,6 +640,9 @@ def get_tts_engine_for_backend(backend: str, base_url: str | None = None) -> Bas
             engine = build_tts_engine(backend)
             if base_url:
                 engine.cfg = replace(engine.cfg, base_url=base_url)
+            if (backend == "breeze2" and _speech_resources is not None
+                    and engine.cfg.base_url == _speech_resources.cuda_url):
+                engine._fallback_url = _speech_resources.cpu_url
             engine.load()
             _tts_engine_cache[cache_key] = engine
         else:
@@ -980,8 +983,12 @@ async def websocket_endpoint(websocket: WebSocket):
         if _speech_resources is not None:
             if mic_enabled.is_set() and next_args.stt_backend != args.stt_backend:
                 raise RuntimeError("Turn off the microphone before switching transcription models, then turn it on again.")
-            if (next_args.stt_backend != args.stt_backend or next_args.tts_backend != args.tts_backend
-                    or not next_args.tts_enabled):
+            matching_warmup = (next_args.tts_enabled and next_args.tts_backend == "breeze2"
+                               and next_args.stt_backend == args.stt_backend
+                               and (_audio_cpp_warmup.is_preparing(preparation_owner, "breeze2")
+                                    or _audio_cpp_warmup.is_ready(preparation_owner, "breeze2")))
+            if ((next_args.stt_backend != args.stt_backend or next_args.tts_backend != args.tts_backend
+                    or not next_args.tts_enabled) and not matching_warmup):
                 _audio_cpp_warmup.cancel_owner(preparation_owner)
             speech_url = _speech_resources.select(
                 preparation_owner, next_args.stt_backend,
@@ -1024,9 +1031,6 @@ async def websocket_endpoint(websocket: WebSocket):
             except Exception as e:
                 print(f"[CONFIG CHANGE] playback.clear_chunk_tracking failed: {e}")
 
-            last_applied_tts_backend = args.tts_backend
-            last_applied_llm_model = args.llm_model
-
         # LLM model from frontend.
         # This selects the remote server endpoint mapped to args.llm_model.
         #llm = get_llm_for_model(args.llm_model)
@@ -1060,6 +1064,10 @@ async def websocket_endpoint(websocket: WebSocket):
         tts_engine = get_tts_engine_for_backend(args.tts_backend, speech_url) if args.tts_enabled else None
         stt_engine_selected = args.stt_backend
         stt_backend = get_stt_backend_for_backend(stt_engine_selected)
+        # Record the initial configuration too, so later model switches
+        # actually clear the previous playback and interruption state.
+        last_applied_tts_backend = args.tts_backend
+        last_applied_llm_model = args.llm_model
         print("\n[FRONTEND CONFIG APPLIED]")
         print(f"  stt_backend            : {args.stt_backend}")
         print(f"  llm_model              : {args.llm_model}")
@@ -1071,6 +1079,8 @@ async def websocket_endpoint(websocket: WebSocket):
             print(f"  browser_segment_buffer : {bool(getattr(tts_engine, 'buffer_segment_playback', False))}")
             print(f"  audio_cpp_server       : {getattr(getattr(tts_engine, 'cfg', None), 'base_url', 'N/A')}")
             print(f"  audio_cpp_backend      : {getattr(tts_engine, '_server_backend', None) or 'unknown'}")
+            if args.tts_backend == "breeze2" and getattr(tts_engine, '_server_backend', None) == "cpu":
+                emit_from_thread({"type": "tts_preparation", "model": "breeze2", "status": "cpu"})
         print(f"  rag                    : {args.rag}")
         print(f"  rag_top_k              : {args.rag_top_k}")
         print(f"  teaching_style         : {args.teaching_style}")
@@ -1327,6 +1337,11 @@ async def websocket_endpoint(websocket: WebSocket):
         warmup_turn = bool(request_args.tts_enabled)
         if warmup_turn:
             _audio_cpp_warmup.begin_turn()
+            if (request_args.tts_backend == "breeze2"
+                    and getattr(request_tts_engine, '_server_backend', None) == "cpu"):
+                # begin_turn may have emitted a deferred preparation status;
+                # show the route actually used by this turn afterwards.
+                emit_from_thread({"type": "tts_preparation", "model": "breeze2", "status": "cpu"})
 
         def _job():
             # Only one pipeline may use the shared playback state at a time.
@@ -1742,10 +1757,45 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if action == "prepare_tts":
                 model = data.get("model")
+                # Cancel an earlier provisional claim before changing voices.
+                # This never releases a selection already adopted by a turn.
+                if _speech_resources is not None:
+                    _audio_cpp_warmup.cancel_owner(preparation_owner)
+                    await asyncio.to_thread(_speech_resources.cancel_preparation, preparation_owner)
                 if model == "breeze2" and _speech_resources is not None:
-                    # This message does not contain the selected STT backend.
-                    # Wait for the full config before reserving GPU memory.
-                    await ws_send({"type": "tts_preparation", "model": model, "status": "deferred"})
+                    selected_stt = data.get("stt_backend")
+                    if (os.getenv("AUDIOCPP_PREWARM", "1") == "0" or selected_stt != "faster-whisper"
+                            or args.stt_backend != selected_stt):
+                        await ws_send({"type": "tts_preparation", "model": model, "status": "deferred"})
+                        continue
+                    token = uuid.uuid4().hex
+
+                    def prepare_breeze_engine(cancelled, token=token, selected_stt=selected_stt):
+                        deadline = time.monotonic() + 2.0
+                        prepared = None
+                        while not cancelled.is_set() and time.monotonic() < deadline:
+                            prepared = _speech_resources.prepare_breeze(preparation_owner, selected_stt, token, cancelled)
+                            if prepared is not None:
+                                break
+                            cancelled.wait(0.2)
+                        if not prepared:
+                            return None
+                        if cancelled.is_set():
+                            _speech_resources.cancel_preparation(preparation_owner, token)
+                            return None
+                        return build_audio_cpp_engine("breeze2")
+
+                    def finish_breeze_preparation(status, token=token):
+                        if status == "failed":
+                            _speech_resources.fail_preparation(preparation_owner, token)
+                        elif status != "ready":
+                            _speech_resources.cancel_preparation(preparation_owner, token)
+
+                    _audio_cpp_warmup.schedule(
+                        preparation_owner, "breeze2", "", "",
+                        lambda status: emit_from_thread({"type": "tts_preparation", "model": "breeze2", "status": status}),
+                        prepare_engine=prepare_breeze_engine, on_finish=finish_breeze_preparation,
+                    )
                     continue
                 if (os.getenv("AUDIOCPP_PREWARM", "1") != "0"
                         and isinstance(model, str) and model in speech_models()):
@@ -1763,6 +1813,8 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if action == "cancel_tts_preparation":
                 _audio_cpp_warmup.cancel_owner(preparation_owner)
+                if _speech_resources is not None:
+                    await asyncio.to_thread(_speech_resources.cancel_preparation, preparation_owner)
                 continue
 
             if action == "clear_context":
@@ -1840,7 +1892,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
                 if (_speech_resources is not None and args.tts_enabled and args.tts_backend == "breeze2"
                         and getattr(getattr(tts_engine, 'cfg', None), 'base_url', '') == "http://127.0.0.1:8098"
-                        and os.getenv("AUDIOCPP_PREWARM", "1") != "0"):
+                        and os.getenv("AUDIOCPP_PREWARM", "1") != "0"
+                        and not _audio_cpp_warmup.is_preparing(preparation_owner, "breeze2")
+                        and not _audio_cpp_warmup.is_ready(preparation_owner, "breeze2")):
+                    # The prior selection-time request may have been deferred
+                    # because the newly selected STT was not applied yet.
                     _audio_cpp_warmup.schedule(
                         preparation_owner, "breeze2", "", "",
                         lambda status: emit_from_thread({"type": "tts_preparation", "model": "breeze2", "status": status}),

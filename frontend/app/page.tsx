@@ -146,7 +146,7 @@ type ServerEvent =
   | { type: "audio_text"; turn_id: string; text: string }
   | { type: "alignment_warning"; turn_id: string }
   | { type: "generation_truncated"; turn_id: string }
-  | { type: "tts_preparation"; model: string; status: "preparing" | "ready" | "deferred" | "failed" }
+  | { type: "tts_preparation"; model: string; status: "preparing" | "ready" | "deferred" | "failed" | "cpu" }
   | { type: "llm_waiting"; turn_id: string; seconds: number }
   | { type: "audio_pause" | "audio_resume"; turn_id: string }
   | { type: "audio_done"; turn_id: string }
@@ -312,7 +312,7 @@ function useTutorSocket(url: string) {
   const [partialText, setPartialText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
-  const [ttsPreparation, setTtsPreparation] = useState<{model: string; status: "preparing" | "ready" | "deferred" | "failed"} | null>(null);
+  const [ttsPreparation, setTtsPreparation] = useState<{model: string; status: "preparing" | "ready" | "deferred" | "failed" | "cpu"} | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const metricsLedgerRef = useRef(createMetricsLedger());
 
@@ -1994,10 +1994,10 @@ export default function Page() {
       return;
     }
     send({ action: "prepare_tts", model: config.ttsBackend,
-      voice: config.qwen3Speaker, language: config.qwen3Language });
-  // send reads the current socket; only voice-selection changes should reprepare.
+      stt_backend: config.sttBackend, voice: config.qwen3Speaker, language: config.qwen3Language });
+  // send reads the current socket; speech selections determine safe preparation.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connected, config.ttsEnabled, config.ttsBackend, config.qwen3Speaker, config.qwen3Language]);
+  }, [connected, config.ttsEnabled, config.ttsBackend, config.sttBackend, config.qwen3Speaker, config.qwen3Language]);
 
   const shouldKeepListeningRef = useRef(false);
   const assistantOutputActiveRef = useRef(false);
@@ -2269,7 +2269,8 @@ export default function Page() {
                 <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600" role="status">
                   {ttsPreparation.status === "preparing" ? "Preparing voice…" :
                     ttsPreparation.status === "ready" ? "Voice prepared" :
-                      ttsPreparation.status === "deferred" ? "Voice prepares on use" : "Voice preparation unavailable"}
+                      ttsPreparation.status === "deferred" ? "Voice prepares on use" :
+                        ttsPreparation.status === "cpu" ? "Breeze is on CPU; speech may pause" : "Voice preparation unavailable"}
                 </span>
               ) : null}
               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">

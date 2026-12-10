@@ -72,6 +72,15 @@ class WarmupTests(unittest.TestCase):
         self.assertIn(("qwen3", "ready"), self.events)
         self.assertNotIn(("kokoro", "ready"), self.events)
 
+    def test_ready_state_is_scoped_and_invalidated_by_a_real_turn(self):
+        self.manager.schedule('owner', 'breeze2', '', '', self.callback('breeze2'))
+        self.assertTrue(self.finished.wait(2))
+        self.assertTrue(self.manager.is_ready('owner', 'breeze2'))
+        self.assertFalse(self.manager.is_ready('other', 'breeze2'))
+        self.manager.begin_turn()
+        self.assertFalse(self.manager.is_ready('owner', 'breeze2'))
+        self.manager.end_turn()
+
     def test_real_turn_cancels_pending_preparation(self):
         self.manager.schedule("owner", "kokoro", "", "", self.callback("kokoro"))
         self.manager.begin_turn()
@@ -122,6 +131,61 @@ class WarmupTests(unittest.TestCase):
         self.manager.cancel_owner("old")
         self.assertTrue(self.finished.wait(2))
         self.assertIn(("new", "ready"), self.events)
+
+    def test_custom_resource_preparation_runs_before_background_synthesis(self):
+        order, done = [], threading.Event()
+        def factory(cancelled):
+            self.assertFalse(cancelled.is_set())
+            order.append('resources')
+            return FakeEngine('http://127.0.0.1:19876', self.calls)
+        self.manager.schedule('owner', 'breeze2', '', '',
+                              lambda status: done.set() if status == 'ready' else None,
+                              prepare_engine=factory, on_finish=lambda status: order.append(status))
+        self.assertTrue(done.wait(2))
+        self.assertEqual(order, ['resources', 'ready'])
+        self.assertTrue(any(call[0] == 'speech' for call in self.calls))
+
+    def test_user_turn_cancels_running_resource_preparation(self):
+        started, finished = threading.Event(), threading.Event()
+        statuses = []
+        def factory(cancelled):
+            started.set()
+            cancelled.wait(2)
+            return None
+        self.manager.schedule('owner', 'breeze2', '', '', lambda _status: None,
+                              prepare_engine=factory,
+                              on_finish=lambda status: (statuses.append(status), finished.set()))
+        self.assertTrue(started.wait(2))
+        self.assertTrue(self.manager.is_preparing('owner', 'breeze2'))
+        self.manager.begin_turn()
+        self.assertTrue(finished.wait(2))
+        self.assertEqual(statuses, ['deferred'])
+        self.assertFalse(any(call[0] == 'speech' for call in self.calls))
+        self.manager.end_turn()
+
+    def test_real_breeze_turn_adopts_gpu_while_warmup_holds_the_server(self):
+        from test_breeze_gpu_sharing import FakeHost
+        from tts.gpu_speech_resources import SpeechResources, CUDA_URL
+        host = FakeHost()
+        resources = SpeechResources(host, _server_lock(CUDA_URL))
+        resources.register('owner', lambda: False)
+        started, cancelled = threading.Event(), threading.Event()
+        def preflight(event):
+            if not resources.prepare_breeze('owner', 'faster-whisper', 'token', event):
+                return None
+            return FakeEngine(CUDA_URL, self.calls, started=started, cancelled=cancelled)
+        self.manager.schedule('owner', 'breeze2', '', '', lambda _status: None,
+                              prepare_engine=preflight,
+                              on_finish=lambda status: resources.cancel_preparation('owner', 'token')
+                              if status != 'ready' else None)
+        self.assertTrue(started.wait(2))
+        # This is the same transition as apply_config: it must not fall back
+        # to CPU merely because the warmup owns the server admission lock.
+        self.assertEqual(resources.select('owner', 'faster-whisper', 'breeze2'), CUDA_URL)
+        self.manager.begin_turn()
+        self.assertTrue(cancelled.wait(1))
+        self.assertTrue(resources._sessions['owner'][2])
+        self.manager.end_turn()
 
 
 class WarmupHttpTest(unittest.TestCase):

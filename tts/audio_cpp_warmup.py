@@ -17,6 +17,10 @@ from tts.audio_cpp_engine import _server_lock
 from tts.base_engine import StreamingTextChunk
 
 
+class _PreparationDeferred(Exception):
+    pass
+
+
 class AudioCppWarmup:
     def __init__(self, factory: Callable, *, debounce_s: float = 0.7):
         self.factory = factory
@@ -28,6 +32,7 @@ class AudioCppWarmup:
         self._running = None
         self._thread = None
         self._closed = False
+        self._last_ready = None
 
     @staticmethod
     def _notify(callback, status):
@@ -37,17 +42,18 @@ class AudioCppWarmup:
             # A disconnected browser must not affect synthesis or the worker.
             pass
 
-    def schedule(self, owner, model, voice, language, callback):
+    def schedule(self, owner, model, voice, language, callback, *, prepare_engine=None, on_finish=None):
         """Coalesce rapid changes; only the newest selection is prepared."""
         with self._condition:
             if self._closed:
                 return
             self._generation += 1
+            self._last_ready = None
             generation = self._generation
             if self._running is not None:
                 self._running[1].set()
             self._pending = (generation, owner, model, voice, language, callback,
-                             time.monotonic() + self.debounce_s)
+                             time.monotonic() + self.debounce_s, prepare_engine, on_finish)
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._run, name="tts-preparation", daemon=True)
                 self._thread.start()
@@ -59,6 +65,7 @@ class AudioCppWarmup:
         callbacks = []
         with self._condition:
             self._active_turns += 1
+            self._last_ready = None
             self._generation += 1
             if self._pending is not None:
                 callbacks.append(self._pending[5])
@@ -79,6 +86,8 @@ class AudioCppWarmup:
 
     def cancel_owner(self, owner):
         with self._condition:
+            if self._last_ready is not None and self._last_ready[0] == owner:
+                self._last_ready = None
             if self._pending is not None and self._pending[1] == owner:
                 self._generation += 1
                 self._pending = None
@@ -90,9 +99,20 @@ class AudioCppWarmup:
                 self._running[1].set()
             self._condition.notify_all()
 
+    def is_preparing(self, owner, model):
+        with self._condition:
+            return bool((self._pending is not None and self._pending[1:3] == (owner, model))
+                        or (self._running is not None and self._running[0] == owner
+                            and self._running[4] == model and not self._running[1].is_set()))
+
+    def is_ready(self, owner, model):
+        with self._condition:
+            return self._last_ready == (owner, model)
+
     def close(self):
         with self._condition:
             self._closed = True
+            self._last_ready = None
             self._pending = None
             if self._running is not None:
                 self._running[1].set()
@@ -111,13 +131,15 @@ class AudioCppWarmup:
                     self._condition.wait(remaining)
                     continue
                 self._pending = None
-                generation, owner, model, voice, language, callback, _ = pending
+                generation, owner, model, voice, language, callback, _, prepare_engine, on_finish = pending
                 cancelled = threading.Event()
-                self._running = (owner, cancelled, callback, generation)
+                self._running = (owner, cancelled, callback, generation, model)
 
             status = "failed"
             try:
-                engine = self.factory(model)
+                engine = prepare_engine(cancelled) if prepare_engine is not None else self.factory(model)
+                if engine is None:
+                    raise _PreparationDeferred()
                 if model == "qwen3":
                     engine = engine.with_voice(voice, language)
                 # Warmup is lower priority than an ordinary turn and must not
@@ -148,14 +170,23 @@ class AudioCppWarmup:
                             status = "ready" if chunks and not cancelled.is_set() else "deferred"
                     finally:
                         server_lock.release()
+            except _PreparationDeferred:
+                status = "deferred"
             except Exception as exc:
                 if cancelled.is_set():
                     status = "deferred"
                 else:
                     print(f"[TTS PREPARE] {model}: {type(exc).__name__}: {exc}", flush=True)
             finally:
+                if on_finish is not None:
+                    try:
+                        on_finish(status)
+                    except Exception as exc:
+                        print(f"[TTS PREPARE] Cleanup failed: {type(exc).__name__}: {exc}", flush=True)
                 with self._condition:
                     current = not self._closed and generation == self._generation
+                    if current and status == "ready" and not cancelled.is_set():
+                        self._last_ready = (owner, model)
                     self._running = None
                     self._condition.notify_all()
                 if current:

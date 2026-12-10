@@ -365,7 +365,7 @@ existing installation their already-running, verified services may be paused
 for Breeze only when no tracked session selects them, neither is handling an
 established connection, and the managed CUDA server is idle. The app verifies
 the server process/config and checks free GPU memory after evicting an idle TTS
-model. The threshold is the model-file size plus 1024 MiB; it is a heuristic,
+model. The threshold is the model-file size plus 768 MiB; it is a heuristic,
 not a reservation, and other software can change free memory at any time. If
 these checks cannot pass, Breeze uses the existing CPU server on port 8099 and
 the API log explains why. An STT service paused by this process is started
@@ -381,10 +381,24 @@ and are never shared between sessions or saved to disk. A new turn may design a
 new voice; a fixed voice across separate turns would require an explicitly
 chosen, consented reference. The selected STT and TTS, server route, caption
 mode, and browser buffering are printed under `[FRONTEND CONFIG APPLIED]`.
-Selecting Breeze alone does not prewarm it: that browser message does not
-include the chosen STT model. Once the full configuration is applied, starting
-the microphone can warm Breeze while the user is idle. A first typed question
-or a model change may still pay model-loading time.
+When Breeze and Faster-Whisper are selected, the browser supplies the STT
+selection to the background preparation request. Preparation is deferred if
+the applied STT configuration differs or another session is active. The first
+real turn takes priority and cancels in-progress preparation. Starting the
+microphone after applying the configuration retries a deferred preparation.
+A typed question
+sent before preparation finishes can still pay model-loading time. The first
+phrase uses a shorter whole-word target and a shorter wait; the rest of the
+answer continues to stream as natural phrases. `queue_s` in each `[TTS
+SYNTHESIS]` line measures time waiting behind earlier synthesized segments;
+`first_s` measures time from starting that segment to receiving its first PCM.
+
+If CUDA synthesis reports an out-of-memory or connection failure **before**
+the segment has emitted any audio, the adapter can retry that segment on the
+CPU server. It retains the answer's existing reference voice. Once any audio
+from a segment has been emitted, the segment is not replayed; errors are
+reported to avoid duplicated speech. A CPU fallback is shown in the UI because
+it can cause very long waits, even though the answer remains available.
 
 The 8 December local CUDA probe produced 3.44 s and 3.52 s of audio in 1.81 s
 and 2.06 s respectively after warmup, with the same reference for phrase 2.

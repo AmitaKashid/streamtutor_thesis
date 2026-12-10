@@ -55,6 +55,16 @@ def _busy_error(message: str) -> bool:
             ('max_loaded_models' in text and 'every loaded model is busy' in text))
 
 
+def _cuda_unavailable(exc: Exception) -> bool:
+    """Only retry failures that indicate the CUDA server/device is unusable."""
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError)):
+        return True
+    message = str(exc).casefold()
+    return ('out of memory' in message or 'cuda_error_out_of_memory' in message
+            or 'cuda malloc failed' in message
+            or 'stream ended before audio and completion markers arrived' in message)
+
+
 @dataclass(frozen=True)
 class AudioCppConfig:
     base_url: str = "http://127.0.0.1:8097"
@@ -119,8 +129,9 @@ class AudioCppConfig:
 class AudioCppEngine(BaseTTSEngine):
     """One audio.cpp request per segment, using the model's declared mode."""
 
-    def __init__(self, cfg: AudioCppConfig | None = None):
+    def __init__(self, cfg: AudioCppConfig | None = None, *, fallback_url: str | None = None):
         self.cfg = cfg or AudioCppConfig.from_env()
+        self._fallback_url = fallback_url
         self._cancel_event = None
         self._server_backend = None
         # A request-local Breeze reference is learned from the first complete
@@ -129,14 +140,15 @@ class AudioCppEngine(BaseTTSEngine):
 
     def for_request(self) -> "AudioCppEngine":
         # frontend_api caches engines across sessions; cancellation is per turn.
-        result = AudioCppEngine(self.cfg)
+        result = AudioCppEngine(self.cfg, fallback_url=self._fallback_url)
         result._server_backend = self._server_backend
         return result
 
     def with_voice(self, voice: str, language: str) -> "AudioCppEngine":
         """Create a request-local Qwen CustomVoice configuration."""
         result = AudioCppEngine(replace(self.cfg, voice=voice,
-                                         options={**self.cfg.options, "language": language}))
+                                         options={**self.cfg.options, "language": language}),
+                                fallback_url=self._fallback_url)
         result._server_backend = self._server_backend
         return result
 
@@ -396,6 +408,24 @@ class AudioCppEngine(BaseTTSEngine):
             finally:
                 lock.release()
 
+    def _stream_segment_with_fallback(self, text: str, voice_prompt):
+        emitted = False
+        try:
+            for audio, rate in self._stream_segment(text, voice_prompt):
+                emitted = True
+                yield audio, rate
+        except (RuntimeError, httpx.HTTPError, OSError) as exc:
+            if (emitted or self._cancelled() or self.cfg.family != 'breeze_tts'
+                    or not self._fallback_url or not _cuda_unavailable(exc)):
+                raise
+            # Nothing from this segment has reached the listener, so retrying
+            # cannot duplicate spoken words. Keep the existing turn reference.
+            print(f'[BREEZE] CUDA synthesis failed ({exc}); retrying this segment on CPU.', flush=True)
+            self.cfg = replace(self.cfg, base_url=self._fallback_url)
+            self._fallback_url = None
+            self.load()
+            yield from self._stream_segment(text, voice_prompt)
+
     def _stream_with_breeze_reference(self, text: str, voice_prompt):
         # Streaming remains incremental: audio is yielded as it arrives while
         # the first completed phrase is collected for later voice conditioning.
@@ -405,7 +435,7 @@ class AudioCppEngine(BaseTTSEngine):
         pieces: list[np.ndarray] = []
         frames = 0
         max_frames = self.cfg.sample_rate * 15
-        for audio, rate in self._stream_segment(text, voice_prompt):
+        for audio, rate in self._stream_segment_with_fallback(text, voice_prompt):
             if capture:
                 frames += len(audio)
                 if rate != self.cfg.sample_rate or frames > max_frames:

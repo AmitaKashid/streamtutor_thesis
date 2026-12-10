@@ -20,6 +20,9 @@ STT_PORTS = {"mega-asr": 8095, "parakeet": 8096}
 CUDA_URL = "http://127.0.0.1:8098"
 CPU_URL = "http://127.0.0.1:8099"
 BREEZE_ID = "streamtutor-breeze2"
+# Keep substantial headroom, while avoiding a CPU fallback for an 80 MiB
+# fluctuation around the previous 1024 MiB heuristic. This is not a reservation.
+BREEZE_RESERVE_MIB = 768
 
 
 class WindowsSpeechHost:
@@ -164,7 +167,7 @@ class WindowsSpeechHost:
         path = Path(entries[0].get('path', ''))
         if not path.is_file():
             raise RuntimeError('The installed Breeze model file is missing.')
-        return (path.stat().st_size + 1024 * 1024 - 1) // (1024 * 1024) + 1024
+        return (path.stat().st_size + 1024 * 1024 - 1) // (1024 * 1024) + BREEZE_RESERVE_MIB
 
 
 class SpeechResources:
@@ -178,6 +181,10 @@ class SpeechResources:
         self._lock = threading.RLock()
         self._sessions = {}  # owner -> (stt, tts, using_gpu_breeze, is_busy)
         self._paused = set()
+        # A selection-time warmup is a provisional claim until the actual
+        # request adopts it. The token prevents stale work undoing newer work.
+        self._preparations = {}
+        self._breeze_failed_until = 0.0
 
     def register(self, owner, is_busy):
         with self._lock:
@@ -202,11 +209,20 @@ class SpeechResources:
             except Exception as exc:
                 print(f'[STT RESTORE ERROR] Port {port}: {type(exc).__name__}: {exc}', flush=True)
 
-    def select(self, owner, stt, tts):
+    def select(self, owner, stt, tts, *, _preparing=False):
         with self._lock:
             old = self._sessions[owner]
-            if (old[0], old[1]) != (stt, tts) and old[3]():
+            busy = old[3]()
+            if busy and (old[0], old[1]) != (stt, tts):
                 raise RuntimeError('Finish or interrupt the current response before switching speech models.')
+            if not _preparing:
+                self._preparations.pop(owner, None)
+            # A second question must not release a route still used by the
+            # current response, even if another session becomes active.
+            if busy:
+                if tts == 'breeze2':
+                    return self.cuda_url if old[2] else self.cpu_url
+                return None
             others = [value for key, value in self._sessions.items() if key != owner]
             if stt in STT_PORTS:
                 if old[:2] == (stt, tts) and self.host.is_ready(STT_PORTS[stt]):
@@ -227,6 +243,11 @@ class SpeechResources:
             if tts != 'breeze2':
                 self._sessions[owner] = (stt, tts, False, old[3])
                 return None
+
+            if time.monotonic() < self._breeze_failed_until:
+                self._sessions[owner] = (stt, tts, False, old[3])
+                print('[BREEZE] Recent CUDA preparation failed; temporarily using the slower CPU route.', flush=True)
+                return self.cpu_url
 
             if any(value[0] in STT_PORTS for value in others):
                 self._sessions[owner] = (stt, tts, False, old[3])
@@ -277,6 +298,47 @@ class SpeechResources:
             finally:
                 self.server_lock.release()
 
+    def prepare_breeze(self, owner, stt, token, cancelled):
+        """Reserve the proven GPU route for an idle selection-time warmup."""
+        with self._lock:
+            if cancelled.is_set() or owner not in self._sessions:
+                return False
+            self.cancel_preparation(owner)
+            previous = self._sessions[owner]
+            if stt != 'faster-whisper' or (previous[0] not in (None, stt)):
+                return False
+            if previous[3]():
+                return None  # Transient capture or speech: retry while idle.
+            try:
+                route = self.select(owner, stt, 'breeze2', _preparing=True)
+            except RuntimeError as exc:
+                if str(exc).startswith('Finish or interrupt the current response'):
+                    return None
+                raise
+            if route != self.cuda_url or cancelled.is_set():
+                self._sessions[owner] = previous
+                return False
+            self._preparations[owner] = (token, previous[:3])
+            return True
+
+    def cancel_preparation(self, owner, token=None):
+        with self._lock:
+            saved = self._preparations.get(owner)
+            if saved is None or (token is not None and saved[0] != token):
+                return
+            self._preparations.pop(owner, None)
+            current = self._sessions.get(owner)
+            if current is not None:
+                self._sessions[owner] = (*saved[1], current[3])
+
+    def fail_preparation(self, owner, token):
+        """Avoid repeatedly sending real turns to a failing CUDA model."""
+        with self._lock:
+            saved = self._preparations.get(owner)
+            if saved is not None and saved[0] == token:
+                self._breeze_failed_until = time.monotonic() + 60.0
+                self.cancel_preparation(owner, token)
+
     def release(self, owner):
         def finish():
             while True:
@@ -286,6 +348,7 @@ class SpeechResources:
                         return
                     if not entry[3]():
                         del self._sessions[owner]
+                        self._preparations.pop(owner, None)
                         return
                 time.sleep(.2)
         threading.Thread(target=finish, name='speech-resource-release', daemon=True).start()
