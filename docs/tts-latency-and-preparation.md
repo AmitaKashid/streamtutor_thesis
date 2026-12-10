@@ -72,9 +72,25 @@ size, so this configuration does not automatically put Breeze on CUDA. CPU
 inference may be slow and needs measured first-audio latency and real-time
 factor on the target machine. The selected model accepts complete short text
 phrases and streams audio for each phrase; it does not consume LLM tokens
-individually. Instruction-only voice design may vary between phrase requests.
+individually. Within each answer, the first complete, sufficiently long Breeze
+phrase becomes a reference WAV and matching text for later phrases. This keeps
+the reference local to that answer and avoids sharing it between browser
+sessions. It is an attempt to improve speaker consistency, not a guarantee of
+identical timbre; a short, interrupted, or excessively long phrase is not used.
 The model weights and self-hosted output use the [BreezeBlue Research and
 Non-Commercial License](https://huggingface.co/BreezeBlue/Breeze-TTS-2).
+
+For a CUDA measurement, use `scripts/probe_breeze_cuda.py` only while the tutor
+is idle and Faster-Whisper is selected. With the user's permission, the probe
+temporarily stops verified Mega-ASR/Parakeet listeners, unloads idle models on
+the existing CUDA speech server, checks VRAM, and starts an isolated test
+server. It attempts to restart the services afterward; an abrupt termination
+of the entire process or Windows can prevent cleanup. Check the printed
+restoration status. A successful health check is not sufficient: the script
+then requests real synthesis and reports first-chunk latency and real-time
+factor. The memory threshold is a conservative heuristic, not an assurance
+that the model will fit or run in real time. A successful test does not change
+the normal launcher or automatically route Breeze to CUDA.
 
 If the older supervisor is already running and only the API is missing,
 `scripts/start_streamtutor_resume.py --api-only` starts that API with the same

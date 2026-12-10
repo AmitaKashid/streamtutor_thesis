@@ -123,6 +123,9 @@ class AudioCppEngine(BaseTTSEngine):
         self.cfg = cfg or AudioCppConfig.from_env()
         self._cancel_event = None
         self._server_backend = None
+        # A request-local Breeze reference is learned from the first complete
+        # spoken phrase. It is never shared across turns or browser sessions.
+        self._breeze_reference: tuple[str, str] | None = None
 
     def for_request(self) -> "AudioCppEngine":
         # frontend_api caches engines across sessions; cancellation is per turn.
@@ -213,7 +216,7 @@ class AudioCppEngine(BaseTTSEngine):
         if self.cfg.mode == "streaming":
             payload["stream_format"] = "sse"
         if self.cfg.options:
-            payload["options"] = self.cfg.options
+            payload["options"] = dict(self.cfg.options)
         if voice_prompt is not None:
             path = Path(voice_prompt)
             if path.stat().st_size > 5 * 1024 * 1024:
@@ -224,6 +227,10 @@ class AudioCppEngine(BaseTTSEngine):
             payload["voice_ref"] = {"type": "base64", "data": base64.b64encode(data).decode("ascii")}
         elif self.cfg.voice:
             payload["voice"] = self.cfg.voice
+        elif self._breeze_reference is not None:
+            audio, reference_text = self._breeze_reference
+            payload["voice_ref"] = {"type": "base64", "data": audio}
+            payload.setdefault("options", {})["reference_text"] = reference_text
         return payload
 
     def _decode_audio(self, encoded: str) -> np.ndarray:
@@ -389,6 +396,36 @@ class AudioCppEngine(BaseTTSEngine):
             finally:
                 lock.release()
 
+    def _stream_with_breeze_reference(self, text: str, voice_prompt):
+        # Streaming remains incremental: audio is yielded as it arrives while
+        # the first completed phrase is collected for later voice conditioning.
+        capture = (self.cfg.family == "breeze_tts" and self.cfg.task == "tts"
+                   and self._breeze_reference is None and voice_prompt is None
+                   and not self.cfg.voice)
+        pieces: list[np.ndarray] = []
+        frames = 0
+        max_frames = self.cfg.sample_rate * 15
+        for audio, rate in self._stream_segment(text, voice_prompt):
+            if capture:
+                frames += len(audio)
+                if rate != self.cfg.sample_rate or frames > max_frames:
+                    capture = False
+                    pieces.clear()
+                else:
+                    pieces.append(audio.copy())
+            yield audio, rate
+        # A cancelled or incomplete segment must never become a voice prompt.
+        if capture and not self._cancelled() and frames >= self.cfg.sample_rate and pieces:
+            samples = np.concatenate(pieces, axis=0)[:, 0]
+            pcm = np.clip(np.rint(samples * 32768.0), -32768, 32767).astype('<i2').tobytes()
+            output = io.BytesIO()
+            with wave.open(output, 'wb') as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(self.cfg.sample_rate)
+                wav.writeframes(pcm)
+            self._breeze_reference = (base64.b64encode(output.getvalue()).decode('ascii'), text)
+
     def stream_text(self, text_chunks: Iterable[StreamingTextChunk], voice_prompt=None, config=None):
         if config is not None and config != self.cfg:
             raise ValueError("Configure audio.cpp using AudioCppConfig, not per-segment overrides")
@@ -400,9 +437,9 @@ class AudioCppEngine(BaseTTSEngine):
             if event.flush or event.is_final:
                 text, buffer = buffer.strip(), ""
                 if text:
-                    yield from self._stream_segment(text, voice_prompt)
+                    yield from self._stream_with_breeze_reference(text, voice_prompt)
         if buffer.strip() and not self._cancelled():
-            yield from self._stream_segment(buffer.strip(), voice_prompt)
+            yield from self._stream_with_breeze_reference(buffer.strip(), voice_prompt)
 
     def synthesize(self, text: str, voice_prompt=None, config=None, save_to=None):
         text = (text or "").strip()

@@ -3,6 +3,7 @@ import base64
 import ast
 import json
 import io
+import sys
 import threading
 import time
 import unittest
@@ -330,6 +331,50 @@ class AudioCppEngineTest(unittest.TestCase):
                                   not self.server.sent_all.is_set()) if event['type'] == 'audio_chunk' else None)
         self.assertIn('audio_chunk', [event['type'] for event in events])
         self.assertTrue(delivered_before_done[0])
+
+    def test_breeze_reuses_first_completed_phrase_as_a_turn_local_reference(self):
+        self.server.entry = {"id": "streamtutor-breeze2", "family": "breeze_tts",
+                             "task": "tts", "mode": "streaming"}
+        self.server.events = [audio_event([1200] * 24000), {"type": "speech.audio.done"}, "[DONE]"]
+        with patch.dict('os.environ', {'AUDIOCPP_BREEZE2_BASE_URL': self.cfg.base_url}):
+            engine = build_audio_cpp_engine('breeze2').for_request()
+            engine.load()
+            list(engine.stream_text([StreamingTextChunk('The first sentence.', flush=True)]))
+            list(engine.stream_text([StreamingTextChunk('The next sentence.', flush=True)]))
+            next_turn = engine.for_request()
+            list(next_turn.stream_text([StreamingTextChunk('A new answer.', flush=True)]))
+
+        first, second, third = self.server.requests
+        self.assertNotIn('voice_ref', first)
+        self.assertEqual(second['options']['reference_text'], 'The first sentence.')
+        self.assertEqual(second['voice_ref']['type'], 'base64')
+        with wave.open(io.BytesIO(base64.b64decode(second['voice_ref']['data'])), 'rb') as wav:
+            self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getnframes()), (24000, 1, 24000))
+        self.assertNotIn('voice_ref', third)
+
+    def test_interrupted_breeze_phrase_is_never_used_as_a_reference(self):
+        engine = AudioCppEngine(AudioCppConfig(base_url=self.cfg.base_url, family='breeze_tts'))
+        self.server.events = [audio_event([1200] * 24000), {"type": "speech.audio.done"}, "[DONE]"]
+        self.server.mode = 'slow_between'
+        stream = engine.stream_text([StreamingTextChunk('Interrupted.', flush=True)])
+        next(stream)
+        stream.close()
+        self.assertIsNone(engine._breeze_reference)
+
+    def test_breeze_probe_exercises_two_phrases_and_saves_wav(self):
+        from scripts import probe_breeze_continuity as probe
+        self.server.entry = {"id": "streamtutor-breeze2", "family": "breeze_tts",
+                             "task": "tts", "mode": "streaming"}
+        self.server.events = [audio_event([1200] * 24000), {"type": "speech.audio.done"}, "[DONE]"]
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'probe.wav'
+            with patch.dict('os.environ', {'AUDIOCPP_BREEZE2_BASE_URL': self.cfg.base_url}), \
+                 patch.object(sys, 'argv', ['probe', '--output', str(output)]):
+                self.assertEqual(probe.main(), 0)
+            with wave.open(str(output), 'rb') as wav:
+                self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getnframes()), (24000, 1, 48000))
+        self.assertNotIn('voice_ref', self.server.requests[1])
+        self.assertIn('voice_ref', self.server.requests[2])
 
     def test_request_voice_does_not_mutate_cached_engine(self):
         first = self.engine.with_voice("Ryan", "en")
