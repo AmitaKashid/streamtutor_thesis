@@ -214,11 +214,20 @@ class AudioCppEngine(BaseTTSEngine):
 
     @property
     def segment_prebuffer_seconds(self) -> float | None:
-        """Use a short lead for streaming Kokoro on CPU, not slow CPU models."""
+        """Use a bounded audio lead to absorb ordinary streaming jitter."""
         if (self.cfg.playback_buffer == "auto" and self._server_backend == "cpu"
                 and self.cfg.family == "kokoro_tts" and self.cfg.mode == "streaming"):
             return 0.6
+        if (self.cfg.playback_buffer == "auto" and self._server_backend == "cuda"
+                and self.cfg.mode == "streaming"):
+            return 0.25
         return None
+
+    @property
+    def segment_prebuffer_max_wait_ms(self) -> int | None:
+        # If audio arrives slowly, do not hold its first packet indefinitely.
+        return 300 if (self.cfg.playback_buffer == "auto" and self._server_backend == "cuda"
+                       and self.cfg.mode == "streaming") else None
 
     def set_cancel_event(self, event) -> None:
         self._cancel_event = event

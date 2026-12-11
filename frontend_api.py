@@ -1090,6 +1090,8 @@ async def websocket_endpoint(websocket: WebSocket):
         print(f"  speech_caption_mode    : {args.audio_cpp_captions}")
         if tts_engine is not None:
             print(f"  browser_segment_buffer : {bool(getattr(tts_engine, 'buffer_segment_playback', False))}")
+            print(f"  browser_prebuffer_s    : {getattr(tts_engine, 'segment_prebuffer_seconds', None)}")
+            print(f"  prebuffer_max_wait_ms  : {getattr(tts_engine, 'segment_prebuffer_max_wait_ms', None)}")
             print(f"  audio_cpp_server       : {getattr(getattr(tts_engine, 'cfg', None), 'base_url', 'N/A')}")
             print(f"  audio_cpp_backend      : {getattr(tts_engine, '_server_backend', None) or 'unknown'}")
             if args.tts_backend == "breeze2" and getattr(tts_engine, '_server_backend', None) == "cpu":

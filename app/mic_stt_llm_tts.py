@@ -40,6 +40,7 @@ from tts.audio_cpp_factory import build_audio_cpp_engine
 #from llm.llmcli.common.text_chunker import TextChunker, ChunkerConfig
 from llm.llmcli.common.prosody_chunker import ProsodyChunker, ProsodyChunkerConfig
 from llm.llmcli.common.speech_text import speech_text
+from llm.llmcli.common.speech_batching import join_ready_fragments
 from llm.llmcli.common.audio_smoother import AudioCrossfader, CrossfadeConfig
 from llm.llmcli.common.audio_output import AudioOutput, AudioOutputConfig
 
@@ -1624,14 +1625,27 @@ def run_llm_tts_pipeline(
                     fail_speech_worker(exc)
 
             def queued_text_events():
+                pending = None
+                first = True
+                # The first fragment must reach synthesis immediately. After
+                # that, join text that is already queued only on streaming GPU
+                # engines; recheck the backend after any CUDA-to-CPU fallback.
                 while not (playback.interrupted.is_set() or producer_failed.is_set()):
-                    try:
-                        event = text_events.get(timeout=0.05)
-                    except queue.Empty:
-                        if producer_done.is_set():
-                            return
-                        continue
-                    yield event
+                    if pending is not None:
+                        item, pending = pending, None
+                    else:
+                        try:
+                            item = text_events.get(timeout=0.05)
+                        except queue.Empty:
+                            if producer_done.is_set():
+                                return
+                            continue
+                    can_join = (getattr(getattr(tts_engine, "cfg", None), "mode", None) == "streaming"
+                                and getattr(tts_engine, "_server_backend", None) == "cuda")
+                    if not first and can_join:
+                        item, pending = join_ready_fragments(item, text_events)
+                    first = False
+                    yield item
 
             def generate_streaming_tts():
                 nonlocal tts_proc_total, tts_request_count, first_tts_synth_start_t
@@ -1682,11 +1696,13 @@ def run_llm_tts_pipeline(
                                             and getattr(tts_engine, '_server_backend', None) == "cpu"):
                                         emit({"type": "tts_preparation", "model": "breeze2", "status": "cpu"})
                                     wants_acoustic = getattr(args, "audio_cpp_captions", None) == "acoustic"
+                                    prebuffer_s = getattr(tts_engine, "segment_prebuffer_seconds", None)
                                     emit({"type": "audio_segment_start", "turn_id": evaluation_turn_id,
                                           "segment_id": segment_id, "text": text,
                                           "caption_mode": "acoustic" if tracker is not None or wants_acoustic else "segment",
-                                          "buffer_until_complete": bool(getattr(tts_engine, "buffer_segment_playback", False)),
-                                          "buffer_min_seconds": getattr(tts_engine, "segment_prebuffer_seconds", None)})
+                                          "buffer_until_complete": bool(getattr(tts_engine, "buffer_segment_playback", False) or prebuffer_s),
+                                          "buffer_min_seconds": prebuffer_s,
+                                          "buffer_max_wait_ms": getattr(tts_engine, "segment_prebuffer_max_wait_ms", None)})
                                     if wants_acoustic and tracker is None and not warned_missing_captions:
                                         warned_missing_captions = True
                                         emit({"type": "alignment_warning", "turn_id": evaluation_turn_id})
