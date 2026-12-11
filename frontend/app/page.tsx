@@ -140,7 +140,7 @@ type ServerEvent =
   | { type: "tutor_turn_started"; turn_id: string; delivery_mode: "audio" | "text"; model?: string | null }
   | { type: "text_interrupted"; turn_id: string }
   | { type: "audio_chunk"; turn_id: string; data: string; sample_rate: number; channels: number; text?: string | null; text_sync?: "segment" | null; segment_id?: string | null; sample_offset?: number | null; word_timings?: Array<{text: string; start: number; end: number}> | null }
-  | { type: "audio_segment_start"; turn_id: string; segment_id: string; text: string; caption_mode: "acoustic" | "segment"; buffer_until_complete?: boolean; buffer_min_seconds?: number | null }
+  | { type: "audio_segment_start"; turn_id: string; segment_id: string; text: string; caption_mode: "acoustic" | "segment"; buffer_until_complete?: boolean; buffer_min_seconds?: number | null; buffer_max_wait_ms?: number | null }
   | { type: "audio_segment_end"; turn_id: string; segment_id: string; total_samples: number; sample_rate: number }
   | { type: "audio_words"; turn_id: string; segment_id: string; words: Array<{text:string;start:number;end:number}> }
   | { type: "audio_text"; turn_id: string; text: string }
@@ -565,7 +565,7 @@ function useTutorSocket(url: string) {
 
           if (data.type === "audio_segment_start") {
             if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
-            getPlayback().startSegment(data.turn_id, data.segment_id, data.text, data.caption_mode, data.buffer_until_complete === true, data.buffer_min_seconds);
+            getPlayback().startSegment(data.turn_id, data.segment_id, data.text, data.caption_mode, data.buffer_until_complete === true, data.buffer_min_seconds, data.buffer_max_wait_ms);
             if (data.caption_mode === "segment") console.info("[CAPTIONS] Segment timing; CPU word tracking unavailable or disabled.");
             return;
           }

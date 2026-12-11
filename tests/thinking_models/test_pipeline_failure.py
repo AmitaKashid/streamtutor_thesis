@@ -116,7 +116,7 @@ class PipelineFailureTest(unittest.TestCase):
                 tts_engine=TTS(), retriever=None, args=args, playback=playback,
                 pipeline_active=active, judge=None, event_cb=events.append)
         self.assertEqual(''.join(e['text'] for e in events if e['type'] == 'llm_chunk'), ''.join(pieces))
-        self.assertEqual(''.join(spoken), 'Overview Decision tree predicts a class. ')
+        self.assertEqual(''.join(spoken), 'Overview. Decision tree predicts a class. ')
 
     def test_text_mode_failure_is_not_completed(self): self._check('stream', False)
     def test_stream_input_failure_is_not_completed(self): self._check('stream-input', True)

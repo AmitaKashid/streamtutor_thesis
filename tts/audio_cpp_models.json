@@ -5,6 +5,6 @@
     {"id": "chatterbox_stream", "label": "Chatterbox Stream (segments)", "server_model": "streamtutor-chatterbox", "family": "chatterbox", "task": "tts", "mode": "offline", "sample_rate": 24000, "channels": 1},
     {"id": "voxtral", "label": "Voxtral", "server_model": "streamtutor-voxtral", "family": "voxtral_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "voice": "casual_male"},
     {"id": "qwen3", "label": "Qwen3 TTS", "server_model": "streamtutor-qwen3", "family": "qwen3_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "voice": "Vivian"},
-    {"id": "breeze2", "label": "BreezeTTS 2", "server_model": "streamtutor-breeze2", "family": "breeze_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "options": {"instruct": "A calm, clear and natural English-speaking tutor."}}
+    {"id": "breeze2", "label": "BreezeTTS 2", "server_model": "streamtutor-breeze2", "family": "breeze_tts", "task": "tts", "mode": "streaming", "sample_rate": 24000, "channels": 1, "options": {"instruct": "A warm, patient English-speaking tutor speaking clearly at a relaxed conversational pace, with natural intonation."}}
   ]
 }

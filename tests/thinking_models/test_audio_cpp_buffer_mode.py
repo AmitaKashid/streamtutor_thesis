@@ -56,7 +56,7 @@ class BufferModeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'AUDIOCPP_PLAYBACK_BUFFER'):
             self.engine('bad')
 
-    def test_only_auto_cpu_kokoro_uses_short_startup_buffer(self):
+    def test_auto_uses_bounded_short_lead_for_cuda_and_cpu_kokoro(self):
         def policy(family, backend, mode='streaming', setting='auto'):
             engine = AudioCppEngine(AudioCppConfig(base_url=self.url, family=family,
                                                    mode=mode, playback_buffer=setting))
@@ -64,9 +64,14 @@ class BufferModeTest(unittest.TestCase):
             return engine.segment_prebuffer_seconds
         self.assertEqual(policy('kokoro_tts', 'cpu'), .6)
         self.assertIsNone(policy('voxtral_tts', 'cpu'))
-        self.assertIsNone(policy('kokoro_tts', 'cuda'))
+        self.assertEqual(policy('kokoro_tts', 'cuda'), .25)
+        self.assertEqual(policy('breeze_tts', 'cuda'), .25)
         self.assertIsNone(policy('kokoro_tts', 'cpu', setting='segment'))
         self.assertIsNone(policy('kokoro_tts', 'cpu', mode='offline'))
+        self.assertIsNone(policy('kokoro_tts', 'cuda', setting='immediate'))
+        engine = AudioCppEngine(AudioCppConfig(base_url=self.url))
+        engine._server_backend = 'cuda'
+        self.assertEqual(engine.segment_prebuffer_max_wait_ms, 300)
 
 
 if __name__ == '__main__':

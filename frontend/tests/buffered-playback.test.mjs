@@ -112,6 +112,31 @@ test('a short segment releases at its end even below the startup target', (t) =>
   assert.equal(nodes.length, 1);
 });
 
+test('a short CUDA buffer releases after its wait limit if the stream stalls', async (t) => {
+  const {player, nodes, text, setOutput} = fixture(t);
+  player.start('turn');
+  player.startSegment('turn', 's', 'Hello', 'acoustic', true, .25, 30);
+  player.updateWords('turn', 's', [{text:'Hello',start:0,end:.08}]);
+  player.enqueueAudio('turn', buffer(.1), '', [], packet('s',0));
+  assert.equal(nodes.length, 0);
+  await new Promise(resolve => setTimeout(resolve, 70));
+  assert.equal(nodes.length, 1);
+  setOutput(.05); await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(text, ['Hello']);
+  player.endSegment('turn','s',100,1000);
+});
+
+test('a cancelled buffered turn cannot be revived by the timeout', async (t) => {
+  const {player, nodes} = fixture(t);
+  player.start('old');
+  player.startSegment('old', 's', 'Old', 'segment', true, .25, 20);
+  player.enqueueAudio('old', buffer(.1), '', [], packet('s',0));
+  player.clear();
+  player.start('new');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(nodes.length, 0);
+});
+
 test('a released startup buffer still requires a segment end', (t) => {
   const {player, nodes, errors} = fixture(t);
   player.start('turn');

@@ -20,6 +20,7 @@ def build_audio_cpp_engine(model_id: str) -> AudioCppEngine:
             model=model.server_model, family=model.family, task=model.task,
             mode=model.mode, sample_rate=model.sample_rate, channels=model.channels,
             voice=model.voice, options=dict(model.options),
+            speed=float(os.getenv("AUDIOCPP_KOKORO_SPEED", "1")) if model_id == "kokoro" else 1.0,
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid audio.cpp settings for {model_id!r}: {exc}") from exc

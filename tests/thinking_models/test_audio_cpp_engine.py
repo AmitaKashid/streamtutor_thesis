@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self.send_json(200, {"status": "ok", "backend": getattr(self.server, 'backend', None)})
-        elif self.path == "/v1/models":
+        elif self.path in {"/v1/models", "/v1/models?include_params=true"}:
             self.send_json(200, {"data": [self.server.entry]})
         else:
             self.send_json(404, {"error": "unknown endpoint"})
@@ -142,6 +142,18 @@ class AudioCppEngineTest(unittest.TestCase):
 
     def collect(self, text="Hello there."):
         return list(self.engine.stream_text([StreamingTextChunk(text, flush=True)]))
+
+    def test_kokoro_speed_requires_declared_server_support(self):
+        self.server.entry = {"id": "streamtutor-tts", "family": "kokoro_tts", "task": "tts", "mode": "streaming"}
+        engine = AudioCppEngine(replace(self.cfg, family="kokoro_tts", speed=0.95))
+        with self.assertRaisesRegex(RuntimeError, "does not declare speech speed"):
+            engine.load()
+        self.server.entry["params"] = [{"name": "speed", "type": "float"}]
+        engine.load()
+        list(engine.stream_text([StreamingTextChunk("Hello.", flush=True)]))
+        self.assertEqual(self.server.requests[-1]["speed"], 0.95)
+        default = AudioCppEngine(replace(self.cfg, family="kokoro_tts"))
+        self.assertNotIn("speed", default._payload("Hello.", None))
 
     def test_registration_stream_format_and_pcm(self):
         self.engine.load()
@@ -334,6 +346,29 @@ class AudioCppEngineTest(unittest.TestCase):
                                   not self.server.sent_all.is_set()) if event['type'] == 'audio_chunk' else None)
         self.assertIn('audio_chunk', [event['type'] for event in events])
         self.assertTrue(delivered_before_done[0])
+
+    def test_all_audio_cpp_models_receive_expanded_spoken_abbreviation(self):
+        profiles = (
+            ('kokoro', 'streamtutor-tts', 'kokoro_tts', 'streaming'),
+            ('qwen3', 'streamtutor-qwen3', 'qwen3_tts', 'streaming'),
+            ('voxtral', 'streamtutor-voxtral', 'voxtral_tts', 'streaming'),
+            ('breeze2', 'streamtutor-breeze2', 'breeze_tts', 'streaming'),
+            ('chatterbox', 'streamtutor-chatterbox', 'chatterbox', 'offline'),
+            ('chatterbox_stream', 'streamtutor-chatterbox', 'chatterbox', 'offline'),
+        )
+        for selection, model, family, mode in profiles:
+            with self.subTest(selection=selection):
+                self.server.entry = {'id': model, 'family': family, 'task': 'tts', 'mode': mode}
+                self.server.requests.clear()
+                engine = build_audio_cpp_engine(selection)
+                engine.cfg = replace(engine.cfg, base_url=self.cfg.base_url)
+                engine.load()
+                events = run_pipeline('stream-input', engine,
+                                      pieces=['Use a feature (e.g., temperature).'], immediate=True)
+                self.assertEqual(self.server.requests[-1]['input'],
+                                 'Use a feature (for example, temperature).')
+                start = next(event for event in events if event['type'] == 'audio_segment_start')
+                self.assertEqual(start['text'], 'Use a feature (for example, temperature). ')
 
     def test_breeze_reuses_first_completed_phrase_as_a_turn_local_reference(self):
         self.server.entry = {"id": "streamtutor-breeze2", "family": "breeze_tts",

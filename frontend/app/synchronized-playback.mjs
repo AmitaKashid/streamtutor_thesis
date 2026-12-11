@@ -41,6 +41,8 @@ export function createSynchronizedPlayback({ getContext, onText, onDrained, onEr
   const releasedBufferedSegments = new Set();
   const bufferedSeconds = new Map();
   const bufferTargets = new Map();
+  const bufferWaitLimits = new Map();
+  const bufferTimers = new Map();
   const maxBufferedSegmentSeconds = 45;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let textTimer = null;
@@ -61,6 +63,9 @@ export function createSynchronizedPlayback({ getContext, onText, onDrained, onEr
     releasedBufferedSegments.clear();
     bufferedSeconds.clear();
     bufferTargets.clear();
+    bufferWaitLimits.clear();
+    for (const timer of bufferTimers.values()) clearTimeout(timer);
+    bufferTimers.clear();
     queue = [];
     transitionId += 1;
     resuming = false;
@@ -86,6 +91,14 @@ export function createSynchronizedPlayback({ getContext, onText, onDrained, onEr
   /** @param {string} segmentId */
   function segmentBlocked(segmentId) {
     return incompleteBufferedSegments.has(segmentId) && !releasedBufferedSegments.has(segmentId);
+  }
+
+  function releaseBufferedSegment(segmentId) {
+    releasedBufferedSegments.add(segmentId);
+    bufferedSeconds.delete(segmentId);
+    const timer = bufferTimers.get(segmentId);
+    if (timer !== undefined) clearTimeout(timer);
+    bufferTimers.delete(segmentId);
   }
 
   /** @param {AudioContext} ctx */
@@ -339,25 +352,36 @@ export function createSynchronizedPlayback({ getContext, onText, onDrained, onEr
         bufferedSeconds.set(pcm.segmentId, total);
         const target = bufferTargets.get(pcm.segmentId);
         if (target !== undefined && total >= target) {
-          releasedBufferedSegments.add(pcm.segmentId);
-          bufferedSeconds.delete(pcm.segmentId);
+          releaseBufferedSegment(pcm.segmentId);
         } else if (total > maxBufferedSegmentSeconds) {
           // Keep memory bounded for unexpectedly long audio; continue streaming.
-          releasedBufferedSegments.add(pcm.segmentId);
-          bufferedSeconds.delete(pcm.segmentId);
+          releaseBufferedSegment(pcm.segmentId);
           console.warn('[AUDIO] Long segment exceeded buffer limit; playback may pause.');
+        } else if (!bufferTimers.has(pcm.segmentId) && bufferWaitLimits.has(pcm.segmentId)) {
+          const currentEpoch = epoch;
+          const currentTurn = turnId;
+          const segment = pcm.segmentId;
+          const timer = setTimeout(() => {
+            bufferTimers.delete(segment);
+            if (epoch !== currentEpoch || turnId !== currentTurn || !segmentBlocked(segment)) return;
+            releaseBufferedSegment(segment);
+            pump();
+          }, bufferWaitLimits.get(segment));
+          bufferTimers.set(segment, timer);
         }
       }
       pump();
     },
-    /** @param {string} id @param {string} segment @param {string} text @param {'acoustic'|'segment'} mode @param {boolean} [bufferUntilComplete] @param {number | null} [bufferMinSeconds] */
-    startSegment(id, segment, text, mode, bufferUntilComplete = false, bufferMinSeconds = null) {
+    /** @param {string} id @param {string} segment @param {string} text @param {'acoustic'|'segment'} mode @param {boolean} [bufferUntilComplete] @param {number | null} [bufferMinSeconds] @param {number | null} [bufferMaxWaitMs] */
+    startSegment(id, segment, text, mode, bufferUntilComplete = false, bufferMinSeconds = null, bufferMaxWaitMs = null) {
       if (id === turnId && !ended) {
         if (bufferUntilComplete) {
           incompleteBufferedSegments.add(segment);
           if (typeof bufferMinSeconds === 'number' && Number.isFinite(bufferMinSeconds) &&
               bufferMinSeconds > 0 && bufferMinSeconds <= maxBufferedSegmentSeconds) {
             bufferTargets.set(segment, bufferMinSeconds);
+            if (typeof bufferMaxWaitMs === 'number' && Number.isFinite(bufferMaxWaitMs) &&
+                bufferMaxWaitMs > 0 && bufferMaxWaitMs <= 5000) bufferWaitLimits.set(segment, bufferMaxWaitMs);
           }
         }
         captions.start(segment, text, mode);
@@ -368,9 +392,13 @@ export function createSynchronizedPlayback({ getContext, onText, onDrained, onEr
       if (id === turnId && !ended) {
         captions.end(segment, total, rate);
         incompleteBufferedSegments.delete(segment);
+        const timer = bufferTimers.get(segment);
+        if (timer !== undefined) clearTimeout(timer);
+        bufferTimers.delete(segment);
         releasedBufferedSegments.delete(segment);
         bufferedSeconds.delete(segment);
         bufferTargets.delete(segment);
+        bufferWaitLimits.delete(segment);
         pump();
       }
     },

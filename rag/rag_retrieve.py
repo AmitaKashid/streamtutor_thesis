@@ -103,7 +103,9 @@ class RagRetriever:
         blocks = []
         used = 0
         for h in hits:
-            block = f"[{h.slide_id} | {h.source_pdf} | slide {h.slide_number} | {h.title} | score={h.score:.3f}]\n{h.text}"
+            # The index numbers PDF pages, which may include multiple Beamer
+            # overlays for a single printed slide number.
+            block = f"[{h.slide_id} | {h.source_pdf} | PDF page {h.slide_number} | {h.title} | score={h.score:.3f}]\n{h.text}"
             if used + len(block) > self.max_context_chars:
                 break
             blocks.append(block)

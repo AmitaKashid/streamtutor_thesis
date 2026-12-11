@@ -13,6 +13,7 @@ import numpy as np
 from app.word_alignment import WordAlignmentError
 from llm.llmcli.providers.base import GenerationLengthLimitError
 from llm.llmcli.common.prosody_chunker import ProsodyChunker, ProsodyChunkerConfig
+from llm.llmcli.common.speech_batching import join_ready_fragments
 
 from test_pipeline_failure import load_pipeline
 
@@ -73,6 +74,7 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
         'np_audio_to_pcm16_base64': lambda audio: ('pcm', 1),
         'torch_to_np_tc': lambda wav: wav,
         'np': np,
+        'join_ready_fragments': join_ready_fragments,
     })
     if chunker is ProsodyChunker:
         run.__globals__['ProsodyChunkerConfig'] = ProsodyChunkerConfig
@@ -115,6 +117,59 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
 
 
 class SpeechTextSegmentsTest(unittest.TestCase):
+    def test_spoken_abbreviation_is_expanded_in_tts_and_synchronized_caption(self):
+        tts = StreamingTTS()
+        events = run_pipeline('stream-input', tts,
+                              pieces=['Use a feature (e.g., temperature).'], immediate=True)
+        spoken = tts.requests[0][0]
+        caption = next(event['text'] for event in events if event['type'] == 'audio_segment_start')
+        self.assertEqual(spoken, 'Use a feature (for example, temperature). ')
+        self.assertEqual(caption, spoken)
+        self.assertEqual(''.join(event['text'] for event in events if event['type'] == 'llm_chunk'),
+                         'Use a feature (e.g., temperature).')
+    def test_gpu_keeps_first_fragment_fast_and_joins_queued_incomplete_phrases(self):
+        class GpuTTS(StreamingTTS):
+            cfg = types.SimpleNamespace(mode='streaming')
+            _server_backend = 'cuda'
+            def stream_text(self, events, **kwargs):
+                events = list(events)
+                self.requests.append([event.text for event in events])
+                if len(self.requests) == 1:
+                    time.sleep(.15)  # let the LLM producer queue following fragments
+                yield np.zeros((24, 1), dtype=np.float32), 24000
+        tts = GpuTTS()
+        pieces = ['First sentence.', 'A decision tree', 'learns rules', 'from data.', 'Next sentence.']
+        events = run_pipeline('stream-input', tts, pieces=pieces, immediate=True)
+        spoken = [part[0].strip() for part in tts.requests]
+        self.assertEqual(spoken, ['First sentence.', 'A decision tree learns rules from data.', 'Next sentence.'])
+        segments = [e['text'].strip() for e in events if e['type'] == 'audio_segment_start']
+        self.assertEqual(segments, spoken)
+
+    def test_short_cuda_prebuffer_is_carried_to_browser(self):
+        class PrebufferedTTS(StreamingTTS):
+            segment_prebuffer_seconds = .25
+            segment_prebuffer_max_wait_ms = 300
+            buffer_segment_playback = False
+        events = run_pipeline('stream-input', PrebufferedTTS(), pieces=['Hello.'], immediate=True)
+        start = next(event for event in events if event['type'] == 'audio_segment_start')
+        self.assertTrue(start['buffer_until_complete'])
+        self.assertEqual((start['buffer_min_seconds'], start['buffer_max_wait_ms']), (.25, 300))
+
+    def test_cpu_fallback_stops_gpu_fragment_joining(self):
+        class FallbackTTS(StreamingTTS):
+            cfg = types.SimpleNamespace(mode='streaming')
+            _server_backend = 'cuda'
+            def stream_text(self, events, **kwargs):
+                self.requests.append([event.text for event in events])
+                if len(self.requests) == 1:
+                    self._server_backend = 'cpu'
+                    time.sleep(.15)
+                yield np.zeros((24, 1), dtype=np.float32), 24000
+        tts = FallbackTTS()
+        run_pipeline('stream-input', tts, pieces=['First.', 'A tree', 'learns rules', 'from data.'], immediate=True)
+        self.assertEqual([request[0].strip() for request in tts.requests],
+                         ['First.', 'A tree', 'learns rules', 'from data.'])
+
     def test_length_limit_finishes_queued_speech_and_marks_evaluation_incomplete(self):
         class LimitedProvider:
             def stream(self, _prompt):

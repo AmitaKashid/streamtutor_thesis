@@ -58,10 +58,21 @@ from tts.audio_cpp_discovery import speech_model_choices
 from tts.audio_cpp_factory import build_audio_cpp_engine
 from tts.audio_cpp_warmup import AudioCppWarmup
 from tts.audio_cpp_engine import _server_lock
+from tts.breeze_voice import BreezeVoiceStore
 from tts.gpu_speech_resources import SpeechResources, WindowsSpeechHost
 
 app = FastAPI(title="LLMTutor Frontend API")
-_audio_cpp_warmup = AudioCppWarmup(build_audio_cpp_engine)
+_breeze_voice_store = BreezeVoiceStore()
+
+
+def _build_preparation_engine(model: str):
+    engine = build_audio_cpp_engine(model)
+    if model == "breeze2":
+        engine.use_breeze_voice_store(_breeze_voice_store)
+    return engine
+
+
+_audio_cpp_warmup = AudioCppWarmup(_build_preparation_engine)
 _speech_resources = None
 if os.name == "nt" and os.getenv("STREAMTUTOR_MANAGED_BREEZE") == "1":
     _speech_resources = SpeechResources(
@@ -638,6 +649,8 @@ def get_tts_engine_for_backend(backend: str, base_url: str | None = None) -> Bas
         if cache_key not in _tts_engine_cache:
             print(f"\n[TTS CONFIG] Loading TTS backend: {backend}")
             engine = build_tts_engine(backend)
+            if backend == "breeze2":
+                engine.use_breeze_voice_store(_breeze_voice_store)
             if base_url:
                 engine.cfg = replace(engine.cfg, base_url=base_url)
             if (backend == "breeze2" and _speech_resources is not None
@@ -1077,6 +1090,8 @@ async def websocket_endpoint(websocket: WebSocket):
         print(f"  speech_caption_mode    : {args.audio_cpp_captions}")
         if tts_engine is not None:
             print(f"  browser_segment_buffer : {bool(getattr(tts_engine, 'buffer_segment_playback', False))}")
+            print(f"  browser_prebuffer_s    : {getattr(tts_engine, 'segment_prebuffer_seconds', None)}")
+            print(f"  prebuffer_max_wait_ms  : {getattr(tts_engine, 'segment_prebuffer_max_wait_ms', None)}")
             print(f"  audio_cpp_server       : {getattr(getattr(tts_engine, 'cfg', None), 'base_url', 'N/A')}")
             print(f"  audio_cpp_backend      : {getattr(tts_engine, '_server_backend', None) or 'unknown'}")
             if args.tts_backend == "breeze2" and getattr(tts_engine, '_server_backend', None) == "cpu":
@@ -1783,7 +1798,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         if cancelled.is_set():
                             _speech_resources.cancel_preparation(preparation_owner, token)
                             return None
-                        return build_audio_cpp_engine("breeze2")
+                        return _build_preparation_engine("breeze2")
 
                     def finish_breeze_preparation(status, token=token):
                         if status == "failed":

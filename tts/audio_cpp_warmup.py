@@ -13,7 +13,7 @@ import time
 from dataclasses import replace
 from typing import Callable
 
-from tts.audio_cpp_engine import _server_lock
+from tts.audio_cpp_engine import _busy_error, _server_lock
 from tts.base_engine import StreamingTextChunk
 
 
@@ -147,6 +147,16 @@ class AudioCppWarmup:
                 engine.cfg = replace(engine.cfg, busy_wait_s=0)
                 engine.set_cancel_event(cancelled)
                 engine.load()
+                # Identity preparation may wait for another creator; do not
+                # hold the server admission lock while waiting for it.
+                with self._condition:
+                    allowed = (not self._closed and not cancelled.is_set()
+                               and not self._active_turns and generation == self._generation)
+                if not allowed:
+                    raise _PreparationDeferred()
+                prepare_voice = getattr(engine, "prepare_breeze_voice", None)
+                if prepare_voice is not None and not prepare_voice():
+                    raise _PreparationDeferred()
                 server_lock = _server_lock(engine.cfg.base_url)
                 acquired = server_lock.acquire(blocking=False)
                 if not acquired:
@@ -173,7 +183,8 @@ class AudioCppWarmup:
             except _PreparationDeferred:
                 status = "deferred"
             except Exception as exc:
-                if cancelled.is_set():
+                if (cancelled.is_set() or "audio.cpp is still busy" in str(exc).lower()
+                        or _busy_error(str(exc))):
                     status = "deferred"
                 else:
                     print(f"[TTS PREPARE] {model}: {type(exc).__name__}: {exc}", flush=True)
