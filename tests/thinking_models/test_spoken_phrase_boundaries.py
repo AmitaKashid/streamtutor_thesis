@@ -56,6 +56,11 @@ class SpokenPhraseBoundaryTests(unittest.TestCase):
         chunker = self.make_chunker(first_target_chars=50, max_chars=11, max_wait_s=0)
         self.assertEqual(list(chunker.feed(['A tree is a '])), ['A tree is a'])
 
+    def test_example_abbreviation_is_not_split_across_llm_tokens(self):
+        chunker = self.make_chunker(first_target_chars=5, max_chars=8, max_wait_s=0)
+        self.assertEqual(list(chunker.feed(['Try (e.', ' ', 'g.,', ' '])), [])
+        self.assertEqual(list(chunker.feed(['trees '])), ['Try (e. g., trees'])
+
 
 if __name__ == '__main__':
     unittest.main()

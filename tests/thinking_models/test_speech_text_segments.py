@@ -117,6 +117,16 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
 
 
 class SpeechTextSegmentsTest(unittest.TestCase):
+    def test_spoken_abbreviation_is_expanded_in_tts_and_synchronized_caption(self):
+        tts = StreamingTTS()
+        events = run_pipeline('stream-input', tts,
+                              pieces=['Use a feature (e.g., temperature).'], immediate=True)
+        spoken = tts.requests[0][0]
+        caption = next(event['text'] for event in events if event['type'] == 'audio_segment_start')
+        self.assertEqual(spoken, 'Use a feature (for example, temperature). ')
+        self.assertEqual(caption, spoken)
+        self.assertEqual(''.join(event['text'] for event in events if event['type'] == 'llm_chunk'),
+                         'Use a feature (e.g., temperature).')
     def test_gpu_keeps_first_fragment_fast_and_joins_queued_incomplete_phrases(self):
         class GpuTTS(StreamingTTS):
             cfg = types.SimpleNamespace(mode='streaming')

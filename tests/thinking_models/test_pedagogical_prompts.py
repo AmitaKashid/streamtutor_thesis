@@ -12,7 +12,7 @@ from app.conversation_context import contextual_user_query
 class PedagogicalPromptTests(unittest.TestCase):
     def test_four_modes_share_policy_but_have_distinct_methods(self):
         modules = (socratic, inquiry, adaptive, collaborative)
-        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.3.0')
+        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.4.0')
         self.assertEqual(len({module.METHOD for module in modules}), 4)
         for module in modules:
             with self.subTest(module=module.__name__):
@@ -27,6 +27,9 @@ class PedagogicalPromptTests(unittest.TestCase):
         self.assertIn('small, consistent, clearly hypothetical example', VOICE_POLICY)
         self.assertIn('Do not impose a fixed word limit', VOICE_POLICY)
         self.assertNotIn('at most 70 words', VOICE_POLICY)
+        self.assertIn('If the student requests a detailed or step-by-step explanation', VOICE_POLICY)
+        self.assertIn('for example', VOICE_POLICY)
+        self.assertIn('column names and category labels as opaque', SHARED_POLICY)
 
     def test_question_history_and_rag_survive_composition(self):
         history = 'Turn 1\nUser: My dataset has 73 positive records.\nAssistant: Understood.'

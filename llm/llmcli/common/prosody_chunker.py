@@ -27,8 +27,9 @@ class ProsodyChunker:
     # Common abbreviations and dotted initials do not end a spoken sentence.
     # A list alone cannot disambiguate every abbreviation; this avoids common
     # false boundaries without changing the text sent to the model or browser.
-    _abbreviation = re.compile(r"(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|eq)\.$", re.IGNORECASE)
-    _initials = re.compile(r"(?:^|\s)(?:[a-z]\.){2,}$", re.IGNORECASE)
+    _abbreviation = re.compile(r"(?:^|[\s(\[{])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|eq)\.$", re.IGNORECASE)
+    _initials = re.compile(r"(?:^|[\s(\[{])(?:[a-z]\.[ \t]*){2,}$", re.IGNORECASE)
+    _example_prefix = re.compile(r"(?:^|[\s(\[{])[ei]\.$", re.IGNORECASE)
     _closing_punctuation = re.compile(r"([.!?,;:])[\"'\)\]\}*]*$")
     # Avoid forcing a break immediately after a function word when a more
     # meaningful boundary is only one word away. The hard limit still wins.
@@ -58,8 +59,9 @@ class ProsodyChunker:
         return text
 
     def _ends_with_abbreviation(self) -> bool:
-        ending = self._buf.rstrip().rstrip("\"')]}*")
-        return bool(self._abbreviation.search(ending) or self._initials.search(ending))
+        ending = self._buf.rstrip().rstrip("\"')]}*,;:")
+        return bool(self._abbreviation.search(ending) or self._initials.search(ending)
+                    or self._example_prefix.search(ending))
 
     def _should_flush_on_punct(self, ch: str) -> bool:
         buf_len = len(self._buf.strip())
@@ -117,7 +119,7 @@ class ProsodyChunker:
                 if not ch.isspace():
                     continue
                 ending = self._closing_punctuation.search(self._buf.rstrip())
-                if ending and ending.group(1) == "." and self._ends_with_abbreviation():
+                if ending and ending.group(1) in {".", ",", ";", ":"} and self._ends_with_abbreviation():
                     continue
                 if ending and self._should_flush_on_punct(ending.group(1)):
                     text = self._flush()

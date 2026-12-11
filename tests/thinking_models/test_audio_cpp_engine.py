@@ -347,6 +347,29 @@ class AudioCppEngineTest(unittest.TestCase):
         self.assertIn('audio_chunk', [event['type'] for event in events])
         self.assertTrue(delivered_before_done[0])
 
+    def test_all_audio_cpp_models_receive_expanded_spoken_abbreviation(self):
+        profiles = (
+            ('kokoro', 'streamtutor-tts', 'kokoro_tts', 'streaming'),
+            ('qwen3', 'streamtutor-qwen3', 'qwen3_tts', 'streaming'),
+            ('voxtral', 'streamtutor-voxtral', 'voxtral_tts', 'streaming'),
+            ('breeze2', 'streamtutor-breeze2', 'breeze_tts', 'streaming'),
+            ('chatterbox', 'streamtutor-chatterbox', 'chatterbox', 'offline'),
+            ('chatterbox_stream', 'streamtutor-chatterbox', 'chatterbox', 'offline'),
+        )
+        for selection, model, family, mode in profiles:
+            with self.subTest(selection=selection):
+                self.server.entry = {'id': model, 'family': family, 'task': 'tts', 'mode': mode}
+                self.server.requests.clear()
+                engine = build_audio_cpp_engine(selection)
+                engine.cfg = replace(engine.cfg, base_url=self.cfg.base_url)
+                engine.load()
+                events = run_pipeline('stream-input', engine,
+                                      pieces=['Use a feature (e.g., temperature).'], immediate=True)
+                self.assertEqual(self.server.requests[-1]['input'],
+                                 'Use a feature (for example, temperature).')
+                start = next(event for event in events if event['type'] == 'audio_segment_start')
+                self.assertEqual(start['text'], 'Use a feature (for example, temperature). ')
+
     def test_breeze_reuses_first_completed_phrase_as_a_turn_local_reference(self):
         self.server.entry = {"id": "streamtutor-breeze2", "family": "breeze_tts",
                              "task": "tts", "mode": "streaming"}
