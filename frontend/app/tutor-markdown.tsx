@@ -15,13 +15,37 @@ function inline(text: string): ReactNode[] {
 }
 
 export function TutorMarkdown({ text }: { text: string }) {
-  return <div className="text-sm leading-7">{text.split("\n").map((line, index) => {
+  const lines = text.split("\n");
+  const blocks: ReactNode[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const heading = line.match(/^\s{0,3}#{1,6}\s+(.+)$/);
-    if (heading) return <div key={index} role="heading" aria-level={3} className="mt-3 font-semibold text-slate-900">{inline(heading[1])}</div>;
+    if (heading) {
+      blocks.push(<div key={index} role="heading" aria-level={3} className="mt-3 font-semibold text-slate-900">{inline(heading[1])}</div>);
+      continue;
+    }
     const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
-    if (bullet) return <div key={index} className="flex gap-2 pl-2"><span aria-hidden="true">•</span><span>{inline(bullet[1])}</span></div>;
     const numbered = line.match(/^\s*(\d+[.)])\s+(.+)$/);
-    if (numbered) return <div key={index} className="flex gap-2 pl-2"><span>{numbered[1]}</span><span>{inline(numbered[2])}</span></div>;
-    return <div key={index} className="whitespace-pre-wrap min-h-[0.5em]">{inline(line)}</div>;
-  })}</div>;
+    if (bullet || numbered) {
+      const start = index;
+      const items: ReactNode[] = [];
+      const ordered = Boolean(numbered);
+      while (index < lines.length) {
+        const match = ordered
+          ? lines[index].match(/^\s*(\d+)[.)]\s+(.+)$/)
+          : lines[index].match(/^\s*[-*+]\s+(.+)$/);
+        if (!match) break;
+        const item = ordered ? match[2] : match[1];
+        items.push(<li key={index} value={ordered ? Number(match[1]) : undefined}>{inline(item)}</li>);
+        index++;
+      }
+      index--;
+      blocks.push(ordered
+        ? <ol key={start} className="list-decimal pl-7">{items}</ol>
+        : <ul key={start} className="list-disc pl-7">{items}</ul>);
+      continue;
+    }
+    blocks.push(<div key={index} className="whitespace-pre-wrap min-h-[0.5em]">{inline(line)}</div>);
+  }
+  return <div className="text-sm leading-7">{blocks}</div>;
 }

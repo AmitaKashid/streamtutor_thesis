@@ -2410,6 +2410,8 @@ export default function Page() {
                   speechEnabled={config.ttsEnabled}
                   onSpeechChange={(ttsEnabled) => {
                     if (ttsEnabled) unlockPlayback();
+                    // Send before the next microphone frame; reconnects are handled by the effect above.
+                    if (connected) send({ action: "set_speech_output", tts_enabled: ttsEnabled });
                     setConfig((c) => ({ ...c, ttsEnabled }));
                   }}
                   embedded

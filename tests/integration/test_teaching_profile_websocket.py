@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import frontend_api
 from prompts.registry import compose_prompt
+from prompts.common import VOICE_POLICY, WRITTEN_POLICY
 
 
 class OneFrameSegmenter:
@@ -87,14 +88,15 @@ class TeachingWebsocketTests(unittest.TestCase):
 
         def fake_pipeline(**kwargs):
             args = kwargs['args']
-            snapshot = (args.teaching_style, args.teaching_prompt, kwargs['transcript'])
+            snapshot = (args.teaching_style, args.teaching_prompt, kwargs['transcript'], args.tts_enabled)
             if kwargs['transcript'] == 'First typed question':
                 first_started.set()
                 if not release_first.wait(5):
                     raise TimeoutError('test did not release first turn')
             # The frozen configuration must still compose the exact method.
             prompt = compose_prompt(style=args.teaching_style, user_query=kwargs['transcript'],
-                                    teaching_prompt=args.teaching_prompt)
+                                    teaching_prompt=args.teaching_prompt,
+                                    output_mode='spoken' if args.tts_enabled else 'written')
             seen.put((snapshot, prompt))
 
         config = {'teaching_style': 'socratic', 'teaching_prompt': 'Use bicycle examples.',
@@ -104,6 +106,8 @@ class TeachingWebsocketTests(unittest.TestCase):
             stack.enter_context(patch.object(frontend_api, 'ensure_components', return_value=(fake_llm, None, None, fake_stt)))
             stack.enter_context(patch.object(frontend_api, 'get_llm_for_model', return_value=fake_llm))
             stack.enter_context(patch.object(frontend_api, 'get_stt_backend_for_backend', return_value=fake_stt))
+            stack.enter_context(patch.object(frontend_api, 'get_tts_engine_for_backend', return_value=object()))
+            stack.enter_context(patch.object(frontend_api, 'live_caption_model', return_value=None))
             stack.enter_context(patch.object(frontend_api, 'start_preview_backend'))
             stack.enter_context(patch.object(frontend_api, 'VADSegmenter', OneFrameSegmenter))
             stack.enter_context(patch.object(frontend_api, 'is_valid_normal_user_text', return_value=True))
@@ -113,6 +117,8 @@ class TeachingWebsocketTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()['type'], 'stage')
                 ws.send_json({'action': 'text_query', 'text': 'First typed question', 'config': config})
                 self.assertTrue(first_started.wait(5))
+                # Changing speech while a request is running cannot mutate that request.
+                ws.send_json({'action': 'set_speech_output', 'tts_enabled': True})
                 ws.send_json({'action': 'set_teaching_profile', 'revision': 1,
                               'teaching_style': 'inquiry', 'teaching_prompt': 'Use music examples.'})
                 while True:
@@ -124,7 +130,9 @@ class TeachingWebsocketTests(unittest.TestCase):
                 release_first.set()
                 first, first_prompt = seen.get(timeout=5)
                 self.assertEqual(first[:2], ('socratic', 'Use bicycle examples.'))
+                self.assertFalse(first[3])
                 self.assertIn('Use bicycle examples.', first_prompt)
+                self.assertIn(WRITTEN_POLICY, first_prompt)
                 # Wait until the first generation releases the pipeline lock.
                 while True:
                     if ws.receive_json()['type'] == 'assistant_done':
@@ -149,11 +157,15 @@ class TeachingWebsocketTests(unittest.TestCase):
                     if event.get('type') == 'teaching_profile_error' and event.get('revision') == 3:
                         break
                 self.assertIn('3000', event['message'])
+                # Toggle without restarting continuous listening.
+                ws.send_json({'action': 'set_speech_output', 'tts_enabled': True})
                 ws.send_json({'action': 'audio_frame', 'data': [0] * 320})
                 second, second_prompt = seen.get(timeout=5)
                 self.assertEqual(second[:2], ('inquiry', 'Use cooking examples.'))
                 self.assertEqual(second[2], 'Explain another topic')
+                self.assertTrue(second[3])
                 self.assertIn('Use cooking examples.', second_prompt)
+                self.assertIn(VOICE_POLICY, second_prompt)
 
 
 if __name__ == '__main__':

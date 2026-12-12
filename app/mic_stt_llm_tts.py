@@ -387,6 +387,7 @@ def effective_config_payload(args) -> dict:
         "rag": bool(getattr(args, "rag", False)),
         "rag_top_k": getattr(args, "rag_top_k", None),
         "teaching_style": getattr(args, "teaching_style", None),
+        "answer_format": "spoken" if getattr(args, "tts_enabled", True) else "written",
         "teaching_prompt_version": PROMPT_SET_VERSION,
         "teaching_prompt_custom": prompt_info["custom"],
         "teaching_method_sha256": prompt_info["method_sha256"],
@@ -404,6 +405,7 @@ def print_effective_config(args) -> None:
     print(f"  rag                  : {getattr(args, 'rag', None)}")
     print(f"  rag_top_k            : {getattr(args, 'rag_top_k', None)}")
     print(f"  teaching_style       : {getattr(args, 'teaching_style', None)}")
+    print(f"  answer_format        : {'spoken' if getattr(args, 'tts_enabled', True) else 'written'}")
     print(f"  teaching_prompt_version: {PROMPT_SET_VERSION}")
     print(f"  conversation_context : {getattr(args, 'conversation_context', None)}")
     print(f"  conversation_max_turns: {getattr(args, 'conversation_max_turns', None)}")
@@ -916,6 +918,7 @@ def run_llm_tts_pipeline(
         context=context if retriever is not None else None,
         example_context=example_mode,
         teaching_prompt=getattr(args, "teaching_prompt", None),
+        output_mode="spoken" if tts_enabled else "written",
     )
     print(f"[TEACHING] example context: {example_mode}")
     emit({

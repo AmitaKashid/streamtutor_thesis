@@ -53,12 +53,13 @@ def get_style_method(style: str) -> str:
     return _STYLE_MODULES[style].METHOD
 
 
-def get_style_prompt(style: str, teaching_prompt: Optional[str] = None) -> str:
+def get_style_prompt(style: str, teaching_prompt: Optional[str] = None, *, output_mode: str = "spoken") -> str:
     style = (style or "socratic").strip().lower()
     default_method = get_style_method(style)
-    if teaching_prompt is None or teaching_prompt == default_method:
+    if output_mode == "spoken" and (teaching_prompt is None or teaching_prompt == default_method):
         return _STYLE_MAP[style]
-    return make_style_prompt(teaching_prompt)
+    method = default_method if teaching_prompt is None else teaching_prompt
+    return make_style_prompt(method, output_mode=output_mode)
 
 
 def compose_prompt(
@@ -68,6 +69,7 @@ def compose_prompt(
     context: Optional[str] = None,
     example_context: str = "everyday",
     teaching_prompt: Optional[str] = None,
+    output_mode: str = "spoken",
 ) -> str:
     """
     Compose a single plain-text prompt suitable for llama.cpp / text-generation backends.
@@ -82,7 +84,7 @@ def compose_prompt(
     # bypass the same length and type checks used for a websocket update.
     from .teaching_profiles import validate_teaching_prompt
     teaching_prompt = validate_teaching_prompt(teaching_prompt)
-    sys_prompt = get_style_prompt(style, teaching_prompt).strip()
+    sys_prompt = get_style_prompt(style, teaching_prompt, output_mode=output_mode).strip()
     uq = (user_query or "").strip()
     if example_context not in _EXAMPLE_CUES:
         raise ValueError(f"Unknown example context: {example_context}")
@@ -105,5 +107,10 @@ def compose_prompt(
     else:
         guidance = _TURN_CUES[normalized_style] + "\n" + _EXAMPLE_CUES[example_context]
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
+    delivery = {
+        "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting.",
+        "written": "This answer will be read on screen: use concise visual structure when it helps, including simple Markdown bullets, numbered steps or bold terms.",
+    }[output_mode]
+    parts.append("[OUTPUT FORMAT]\n" + delivery)
     parts.append("[ASSISTANT]\n")
     return "\n\n".join(parts)

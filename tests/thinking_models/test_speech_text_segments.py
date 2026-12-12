@@ -66,7 +66,7 @@ class ChunkedTTS:
         return [1], 24000
 
 
-def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False, caption_mode=None, args_overrides=None, evaluation_sink=None):
+def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False, caption_mode=None, args_overrides=None, evaluation_sink=None, composer=None):
     run = load_pipeline()
     run.__globals__.update({
         'Timer': FakeTimer,
@@ -76,6 +76,8 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
         'np': np,
         'join_ready_fragments': join_ready_fragments,
     })
+    if composer is not None:
+        run.__globals__['compose_prompt'] = composer
     if issubclass(chunker, ProsodyChunker):
         run.__globals__['ProsodyChunkerConfig'] = ProsodyChunkerConfig
     playback = Mock()
@@ -117,6 +119,25 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
 
 
 class SpeechTextSegmentsTest(unittest.TestCase):
+    def test_actual_pipeline_sends_selected_delivery_policy_to_llm(self):
+        from prompts.common import VOICE_POLICY, WRITTEN_POLICY
+        from prompts.registry import compose_prompt
+
+        for enabled in (False, True):
+            with self.subTest(tts_enabled=enabled):
+                seen = []
+                def stream(prompt):
+                    seen.append(prompt)
+                    yield 'A complete answer.'
+                llm = types.SimpleNamespace(stream=stream)
+                run_pipeline('stream-input', StreamingTTS() if enabled else None,
+                             enabled=enabled, llm=llm, immediate=True, composer=compose_prompt,
+                             args_overrides={'teaching_style': 'socratic', 'teaching_prompt': 'Use bike examples.'})
+                self.assertEqual(len(seen), 1)
+                self.assertIn('Use bike examples.', seen[0])
+                self.assertIn(VOICE_POLICY if enabled else WRITTEN_POLICY, seen[0])
+                self.assertNotIn(WRITTEN_POLICY if enabled else VOICE_POLICY, seen[0])
+
     def test_spoken_abbreviation_is_expanded_in_tts_and_synchronized_caption(self):
         tts = StreamingTTS()
         events = run_pipeline('stream-input', tts,

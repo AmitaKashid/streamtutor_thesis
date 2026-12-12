@@ -25,8 +25,18 @@ test('renders headings, emphasis and lists while escaping HTML', () => {
   assert.match(html, /role="heading"[^>]*>Overview/);
   assert.match(html, /<strong>decision tree<\/strong>/);
   assert.match(html, /First step/);
+  assert.match(html, /<ul[^>]*><li>First step<\/li><\/ul>/);
   assert.ok(!html.includes('###'));
   assert.ok(!html.includes('**'));
   assert.ok(html.includes('&lt;script&gt;'));
   assert.ok(!html.includes('<script>'));
+});
+
+test('preserves ordered and unordered list structure as streamed text grows', () => {
+  const render = (text) => renderToStaticMarkup(React.createElement(TutorMarkdown, { text }));
+  const partial = render('1. First step\n2. Sec');
+  assert.match(partial, /<ol[^>]*><li value="1">First step<\/li><li value="2">Sec<\/li><\/ol>/);
+  const complete = render('1. First step\n2. Second step\n\n- A **key** point');
+  assert.match(complete, /<li value="2">Second step<\/li>/);
+  assert.match(complete, /<ul[^>]*><li>A <strong>key<\/strong> point<\/li><\/ul>/);
 });
