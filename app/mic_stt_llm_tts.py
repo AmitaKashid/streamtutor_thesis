@@ -46,6 +46,7 @@ from llm.llmcli.common.audio_output import AudioOutput, AudioOutputConfig
 
 # ---- Prompt / RAG ----
 from prompts.registry import compose_prompt
+from prompts.common import PROMPT_SET_VERSION
 from rag.rag_retrieve import RagRetriever
 
 from judge.judge import LocalLLMJudge
@@ -374,6 +375,9 @@ def effective_config_payload(args) -> dict:
     Configuration confirmation sent back to frontend.
     This is useful for proving that frontend config was actually applied.
     """
+    from prompts.teaching_profiles import profile_metadata
+    prompt_info = profile_metadata(getattr(args, "teaching_style", None) or "socratic",
+                                   getattr(args, "teaching_prompt", None))
     return {
         "llm_model": getattr(args, "llm_model", None),
         "reasoning_budget_tokens": getattr(args, "reasoning_budget_tokens", None),
@@ -383,6 +387,9 @@ def effective_config_payload(args) -> dict:
         "rag": bool(getattr(args, "rag", False)),
         "rag_top_k": getattr(args, "rag_top_k", None),
         "teaching_style": getattr(args, "teaching_style", None),
+        "teaching_prompt_version": PROMPT_SET_VERSION,
+        "teaching_prompt_custom": prompt_info["custom"],
+        "teaching_method_sha256": prompt_info["method_sha256"],
         "conversation_context": bool(getattr(args, "conversation_context", False)),
         "conversation_max_turns": getattr(args, "conversation_max_turns", 0),
     }
@@ -397,6 +404,7 @@ def print_effective_config(args) -> None:
     print(f"  rag                  : {getattr(args, 'rag', None)}")
     print(f"  rag_top_k            : {getattr(args, 'rag_top_k', None)}")
     print(f"  teaching_style       : {getattr(args, 'teaching_style', None)}")
+    print(f"  teaching_prompt_version: {PROMPT_SET_VERSION}")
     print(f"  conversation_context : {getattr(args, 'conversation_context', None)}")
     print(f"  conversation_max_turns: {getattr(args, 'conversation_max_turns', None)}")
 
@@ -774,6 +782,26 @@ def run_llm_tts_pipeline(
 
     is_interrupt = interruption_text is not None
     retrieval_query = interruption_text.strip() if is_interrupt else transcript.strip()
+    # Keep the existing follow-up retriever and use only turns that are
+    # actually visible after the conversation's history limits are applied.
+    previous_turns = []
+    history_omitted = False
+    history = ""
+    history_turn_count = 0
+    context_enabled = getattr(args, "conversation_context", False) and conversation_memory is not None
+    retrieval_anchored = False
+    if context_enabled:
+        previous_turns, history_omitted = conversation_memory.snapshot_with_omission()
+        history, history_turn_count = conversation_memory.format_history_snapshot(previous_turns)
+        if not is_interrupt:
+            from app.followup_retrieval import followup_retrieval_query
+            visible_turns = [
+                turn for index, turn in enumerate(previous_turns, 1)
+                if f'Turn {index}\nUser: {str(turn.get("user") or "").strip()}\nAssistant:' in history
+            ]
+            contextual_query = followup_retrieval_query(retrieval_query, visible_turns)
+            retrieval_anchored = contextual_query != retrieval_query
+            retrieval_query = contextual_query
     emit({"type": "stage", "value": "retrieving" if retriever is not None else "thinking"})
     # ---------------- RAG ----------------
     rag_time = 0.0
@@ -788,6 +816,8 @@ def run_llm_tts_pipeline(
         print(f"\n[RAG]")
         print(f"  latency : {rag_time:.3f}s")
         print(f"  top_k   : {len(hits)}")
+        print(f"  follow-up anchored : {retrieval_anchored}")
+        print(f"  reviewed table supplied : {'[Reviewed PDF table transcription:' in context}")
         print(f"  retrieved:")
 
         for i, h in enumerate(hits, 1):
@@ -819,7 +849,7 @@ def run_llm_tts_pipeline(
                 ],
             })
         # A valid retrieval that returns no hits still has a measured latency.
-        emit({"type": "metrics", "data": {"ragLatency": rag_time}})
+        emit({"type": "metrics", "data": {"ragLatency": rag_time, "ragFollowupAnchored": retrieval_anchored}})
 
         if args.rag_print_context:
             if args.rag_context_chars == 0:
@@ -840,19 +870,12 @@ def run_llm_tts_pipeline(
         final_user_query = transcript
 
     # ---------------- Conversation Context ----------------
-    # Retrieval still uses only the current question/interruption text.
-    # The LLM receives the growing conversation history + current question.
+    # The LLM receives the same history snapshot used for retrieval.
     # The synthetic interruption wrapper is an instruction, not something the
     # student said. Never persist it as a user message in later turns.
     raw_current_user_query = transcript
     history_snapshot = ()
-    previous_turns = []
-    history = ""
-    history_turn_count = 0
-    if getattr(args, "conversation_context", False) and conversation_memory is not None:
-        # Use the same selected turns and formatted text for the prompt and metrics.
-        previous_turns, history_omitted = conversation_memory.snapshot_with_omission()
-        history, history_turn_count = conversation_memory.format_history_snapshot(previous_turns)
+    if context_enabled:
         history_snapshot = tuple(msg for turn in previous_turns for msg in (
             {"role": "user", "content": turn["user"]},
             {"role": "assistant", "content": turn["assistant"]},
@@ -881,11 +904,20 @@ def run_llm_tts_pipeline(
         "conversationChars": len(history),
     }})
 
+    # The retrieval query contains the current student message and, for an
+    # elliptical follow-up, at most one previous visible student message. Do
+    # not let retrieved snippets or an assistant-invented example select the
+    # example style on the student's behalf.
+    from app.example_context import example_context
+    example_mode = example_context(retrieval_query)
     llm_prompt = compose_prompt(
         style=args.teaching_style,
         user_query=final_user_query,
         context=context if retriever is not None else None,
+        example_context=example_mode,
+        teaching_prompt=getattr(args, "teaching_prompt", None),
     )
+    print(f"[TEACHING] example context: {example_mode}")
     emit({
         "type": "metrics",
         "data": {
@@ -1171,12 +1203,18 @@ def run_llm_tts_pipeline(
         (tts_selection == "voxtral" and bool(getattr(tts_engine, "buffer_segment_playback", False)))
     ))
     breeze_first = getattr(args, "browser_audio", False) and tts_selection == "breeze2"
+    # Preserve the fast first phrase; give later Qwen CUDA phrases more
+    # context. CPU and buffered routes retain their shorter thresholds.
+    qwen_cuda = (getattr(args, "browser_audio", False) and tts_selection == "qwen3"
+                 and getattr(tts_engine, "_server_backend", None) == "cuda"
+                 and getattr(getattr(tts_engine, "cfg", None), "mode", None) == "streaming"
+                 and not buffered_qwen)
     chunk_cfg = ProsodyChunkerConfig(
         first_target_chars=(min(args.chunk_first, 42) if breeze_first else
                             min(args.chunk_first, 50) if short_first_phrase else args.chunk_first),
         later_target_chars=min(args.chunk_mid, 90) if buffered_qwen else args.chunk_mid,
-        min_sentence_chars=45,
-        min_comma_chars=60,
+        min_sentence_chars=75 if qwen_cuda else 45,
+        min_comma_chars=95 if qwen_cuda else 60,
         first_min_sentence_chars=(24 if breeze_first else 20 if short_first_phrase else 28) if getattr(args, "browser_audio", False) else None,
         first_min_comma_chars=(38 if breeze_first else 40 if short_first_phrase else 50) if getattr(args, "browser_audio", False) else None,
         # Prepare the second aligned phrase while the first is playing.

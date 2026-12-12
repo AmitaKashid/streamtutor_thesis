@@ -61,6 +61,25 @@ class SpokenPhraseBoundaryTests(unittest.TestCase):
         self.assertEqual(list(chunker.feed(['Try (e.', ' ', 'g.,', ' '])), [])
         self.assertEqual(list(chunker.feed(['trees '])), ['Try (e. g., trees'])
 
+    def test_comma_inside_parenthesis_does_not_break_phrase(self):
+        chunker = self.make_chunker(first_target_chars=200, max_chars=200,
+                                    first_min_comma_chars=10, max_wait_s=100.)
+        with patch('llm.llmcli.common.prosody_chunker.time.perf_counter', return_value=0):
+            self.assertEqual(list(chunker.feed(['A tree uses features (such as age, '])), [])
+            self.assertEqual(list(chunker.feed(['income, or location), then predicts. '])),
+                             ['A tree uses features (such as age, income, or location),'])
+            self.assertEqual(chunker.flush(), 'then predicts.')
+
+    def test_unclosed_parenthesis_cannot_bypass_hard_limit(self):
+        chunker = self.make_chunker(first_target_chars=100, max_chars=22, max_wait_s=100.)
+        with patch('llm.llmcli.common.prosody_chunker.time.perf_counter', return_value=0):
+            self.assertEqual(list(chunker.feed(['A tree (has many words '])), ['A tree (has many words'])
+
+    def test_timed_break_does_not_end_on_a_pronoun(self):
+        chunker = self.make_chunker(first_target_chars=14, max_chars=80, max_wait_s=0)
+        self.assertEqual(list(chunker.feed(['A tree helps us '])), [])
+        self.assertEqual(list(chunker.feed(['predict '])), ['A tree helps us predict'])
+
 
 if __name__ == '__main__':
     unittest.main()

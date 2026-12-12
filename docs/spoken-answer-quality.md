@@ -1,5 +1,9 @@
 # Spoken-answer quality: decision-tree example
 
+This document records the `pedagogy-v1.4.0` change. Its optional-question
+policy has been superseded by `pedagogy-v1.5.0`; see
+`docs/focused-spoken-tutoring.md` for the current behavior and limitations.
+
 ## Findings
 
 In the classification lecture, PDF page 6 has separate `Id` and `I2`

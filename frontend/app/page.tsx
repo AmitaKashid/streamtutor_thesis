@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   BookOpen,
@@ -36,6 +36,8 @@ import { createMetricsLedger } from "./metrics-ledger.mjs";
 import { TutorMarkdown } from "./tutor-markdown";
 import { createAudioResampler } from "./audio-resampler.mjs";
 import { ttsModelOptions } from "./tts-model-options.mjs";
+import { TeachingPromptEditor } from "./teaching-prompt-editor";
+import { PROMPT_STORAGE_KEY, parsePromptCatalog, readPromptDrafts, selectedPrompt } from "./teaching-prompt-state.mjs";
 
 
 type Stage =
@@ -148,6 +150,8 @@ type ServerEvent =
   | { type: "generation_truncated"; turn_id: string }
   | { type: "tts_preparation"; model: string; status: "preparing" | "ready" | "deferred" | "failed" | "cpu" }
   | { type: "llm_waiting"; turn_id: string; seconds: number }
+  | { type: "teaching_profile_applied"; revision: number; data: { teaching_style: string; custom: boolean; method_sha256: string } }
+  | { type: "teaching_profile_error"; revision?: number; message: string }
   | { type: "audio_pause" | "audio_resume"; turn_id: string }
   | { type: "audio_done"; turn_id: string }
   | { type: "text_complete"; turn_id: string; text: string }
@@ -191,15 +195,15 @@ const STT_BACKENDS = [
 ];
 
 const QWEN3_SPEAKERS = [
-  { value: "Vivian", label: "Vivian — Warm, conversational" },
-  { value: "Serena", label: "Serena — Elegant, calm" },
-  { value: "Ryan", label: "Ryan" },
-  { value: "Aiden", label: "Aiden" },
+  { value: "Vivian", label: "Vivian — native Chinese" },
+  { value: "Serena", label: "Serena — native Chinese" },
+  { value: "Ryan", label: "Ryan — native English" },
+  { value: "Aiden", label: "Aiden — native English" },
   { value: "Ono_Anna", label: "Ono Anna" },
   { value: "Sohee", label: "Sohee" },
   { value: "Uncle_Fu", label: "Uncle Fu" },
   { value: "Dylan", label: "Dylan" },
-  { value: "Eric", label: "Eric — Expressive" },
+  { value: "Eric", label: "Eric" },
 ];
 
 const QWEN3_LANGUAGES = [
@@ -269,7 +273,7 @@ function formatSeconds(value?: number | null) {
   return `${value.toFixed(3)} s`;
 }
 
-function toBackendConfig(config: TutorConfig) {
+function toBackendConfig(config: TutorConfig, promptDrafts: Record<string, string>) {
   return {
     stt_backend: config.sttBackend,
     llm_model: config.llmModel,
@@ -282,6 +286,7 @@ function toBackendConfig(config: TutorConfig) {
     rag: config.ragEnabled,
     rag_top_k: config.ragTopK,
     teaching_style: config.teachingStyle,
+    teaching_prompt: selectedPrompt(promptDrafts, config.teachingStyle),
     conversation_context: config.conversationContext,
     conversation_max_turns:
       config.conversationContext && config.conversationMaxTurns.trim()
@@ -312,6 +317,7 @@ function useTutorSocket(url: string) {
   const [partialText, setPartialText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
+  const [profileEvent, setProfileEvent] = useState<Extract<ServerEvent, { type: "teaching_profile_applied" | "teaching_profile_error" }> | null>(null);
   const [ttsPreparation, setTtsPreparation] = useState<{model: string; status: "preparing" | "ready" | "deferred" | "failed" | "cpu"} | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const metricsLedgerRef = useRef(createMetricsLedger());
@@ -484,6 +490,7 @@ function useTutorSocket(url: string) {
       ws.onclose = () => {
         if (disposed || wsRef.current !== ws) return;
         setConnected(false);
+        setProfileEvent(null);
         setContextPending(false);
         setContextNotice("");
         stopBrowserAudio();
@@ -515,6 +522,10 @@ function useTutorSocket(url: string) {
 
           if (data.type === "config_applied") {
             console.log("Backend applied config:", data.data);
+            return;
+          }
+          if (data.type === "teaching_profile_applied" || data.type === "teaching_profile_error") {
+            setProfileEvent(data);
             return;
           }
           if (data.type === "tts_preparation") {
@@ -889,6 +900,7 @@ function useTutorSocket(url: string) {
     partialText,
     error,
     generationNotice,
+    profileEvent,
     ttsPreparation,
     send,
     resetTurnMetrics,
@@ -917,14 +929,16 @@ function SelectField({
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string; disabled?: boolean; reason?: string }>;
 }) {
+  const fieldId = useId();
   return (
     <div className="h-[68px] rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
-      <div className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+      <label htmlFor={fieldId} className="mb-2 block text-[11px] font-bold uppercase tracking-wide text-slate-500">
         {label}
-      </div>
+      </label>
 
       <div className="relative">
         <select
+          id={fieldId}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           className="h-6 w-full appearance-none bg-transparent pr-7 text-sm font-medium text-slate-900 outline-none"
@@ -1044,11 +1058,15 @@ function ConfigPanel({
   setConfig,
   onReset,
   ttsOptions,
+  onTeachingStyleChange,
+  promptEditor,
 }: {
   config: TutorConfig;
   setConfig: React.Dispatch<React.SetStateAction<TutorConfig>>;
   onReset: () => void;
   ttsOptions: TTSOption[];
+  onTeachingStyleChange: (style: string) => void;
+  promptEditor: React.ReactNode;
 }) {
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-3 pb-4 shadow-sm">
@@ -1064,11 +1082,11 @@ function ConfigPanel({
           onClick={onReset}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
         >
-          <RotateCcw className="h-3.5 w-3.5" /> Reset
+          <RotateCcw className="h-3.5 w-3.5" /> Reset setup
         </button>
       </div>
 
-      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(8, minmax(0, 1fr))" }}>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
         <SelectField
           label="STT backend"
           value={config.sttBackend}
@@ -1093,7 +1111,7 @@ function ConfigPanel({
         <SelectField
           label="Teaching style"
           value={config.teachingStyle}
-          onChange={(teachingStyle) => setConfig((c) => ({ ...c, teachingStyle }))}
+          onChange={onTeachingStyleChange}
           options={TEACHING_STYLES}
         />
 
@@ -1132,6 +1150,8 @@ function ConfigPanel({
         />
       </div>
 
+      {promptEditor}
+
       {/* Qwen3-TTS speaker and language — shown only when qwen3 is selected */}
       {config.ttsEnabled && config.ttsBackend === "qwen3" && (
         <div className="mt-3 grid grid-cols-2 gap-3 rounded-2xl border border-violet-100 bg-violet-50/60 p-3">
@@ -1151,6 +1171,9 @@ function ConfigPanel({
             onChange={(qwen3Language) => setConfig((c) => ({ ...c, qwen3Language }))}
             options={QWEN3_LANGUAGES}
           />
+          <p className="col-span-2 text-xs text-slate-600">
+            Every speaker supports the listed languages. Try different speakers to find the voice you prefer.
+          </p>
         </div>
       )}
     </section>
@@ -1775,7 +1798,7 @@ function LatencyCharts({ metrics, history }: { metrics: MetricState; history: Tu
       <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-blue-700">
         <BarChart3 className="h-4 w-4" /> Latency visualization
       </div>
-      <div className="grid min-h-0 flex-1 grid-rows-[0.95fr_1.25fr] gap-4">
+      <div className="grid min-h-0 flex-1 gap-4 xl:grid-rows-[0.95fr_1.25fr]">
         <div className="flex min-h-0 flex-col rounded-2xl border border-slate-200/80 bg-gradient-to-br from-white to-blue-50/60 p-4">
           <div className="mb-3 flex items-center gap-2" title="Measurements overlap and should not be added together.">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-100 text-blue-700" aria-hidden="true">
@@ -1829,7 +1852,7 @@ function LatencyCharts({ metrics, history }: { metrics: MetricState; history: Tu
             <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">seconds</span>
           </div>
           <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-100 bg-white/90 px-2 pb-2 pt-3">
-            <div className="min-h-0 w-full flex-1">
+            <div className="min-h-[240px] w-full flex-1 xl:min-h-0">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={ttftData} margin={{ top: 12, right: 22, bottom: 2, left: 6 }}>
                   <CartesianGrid vertical={false} strokeDasharray="4 5" stroke="#e2e8f0" />
@@ -1944,6 +1967,7 @@ export default function Page() {
     partialText,
     error,
     generationNotice,
+    profileEvent,
     ttsPreparation,
     send,
     resetTurnMetrics,
@@ -1957,6 +1981,62 @@ export default function Page() {
   const [listening, setListening] = useState(false);
   const [config, setConfig] = useState<TutorConfig>(defaultConfig);
   const [ttsOptions, setTtsOptions] = useState<TTSOption[]>(TTS_BACKENDS);
+  const [promptCatalog, setPromptCatalog] = useState<{version: string; limit: number; defaults: Record<string, string>} | null>(null);
+  const [promptCatalogError, setPromptCatalogError] = useState<string | null>(null);
+  const [promptCatalogAttempt, setPromptCatalogAttempt] = useState(0);
+  const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
+  const promptDraftsRef = useRef<Record<string, string>>({});
+  const [draftsReady, setDraftsReady] = useState(false);
+  const profileRevisionRef = useRef(0);
+  const [lastProfileRevision, setLastProfileRevision] = useState(0);
+
+  const sendTeachingProfile = (style: string, drafts: Record<string, string>) => {
+    const revision = ++profileRevisionRef.current;
+    const sent = send({ action: "set_teaching_profile", revision, teaching_style: style,
+      teaching_prompt: selectedPrompt(drafts, style) });
+    setLastProfileRevision(sent ? revision : 0);
+  };
+
+  const savePromptDrafts = (drafts: Record<string, string>) => {
+    promptDraftsRef.current = drafts;
+    setPromptDrafts(drafts);
+    try { window.sessionStorage.setItem(PROMPT_STORAGE_KEY, JSON.stringify(drafts)); }
+    catch { /* The editor still works for the life of this page. */ }
+  };
+
+  useEffect(() => {
+    let restored: Record<string, string> = {};
+    try { restored = readPromptDrafts(JSON.parse(window.sessionStorage.getItem(PROMPT_STORAGE_KEY) || "{}")); }
+    catch { /* A missing or malformed saved draft is treated as empty. */ }
+    promptDraftsRef.current = restored;
+    // Browser session storage is external state and is unavailable during SSR.
+    setPromptDrafts(restored);
+    setDraftsReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (connected && draftsReady) sendTeachingProfile(config.teachingStyle, promptDraftsRef.current);
+  // Edits and style changes send synchronously in their event handlers; replay on reconnect.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, draftsReady]);
+
+  useEffect(() => {
+    if (!connected) return;
+    const controller = new AbortController();
+    fetch("http://127.0.0.1:8001/teaching/prompts", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Teaching instructions are unavailable.");
+        return response.json();
+      })
+      .then((data: unknown) => {
+        const catalog = parsePromptCatalog(data);
+        if (!catalog) throw new Error("Teaching instructions are unavailable.");
+        setPromptCatalog(catalog);
+        setPromptCatalogError(null);
+      })
+      .catch(() => { if (!controller.signal.aborted) setPromptCatalogError("Could not load teaching instructions."); });
+    return () => controller.abort();
+  }, [connected, promptCatalogAttempt]);
 
   useEffect(() => {
     if (!connected) return;
@@ -2030,7 +2110,13 @@ export default function Page() {
     }
   }, [stage]);
 
-  const backendConfig = useMemo(() => toBackendConfig(config), [config]);
+  const backendConfig = useMemo(() => toBackendConfig(config, promptDrafts), [config, promptDrafts]);
+  const latestProfileEvent = profileEvent?.revision === lastProfileRevision ? profileEvent : null;
+  const profileError = latestProfileEvent?.type === "teaching_profile_error" ? latestProfileEvent.message : null;
+  const profileStatus = !connected ? "Offline — changes will apply after reconnecting." :
+    latestProfileEvent?.type === "teaching_profile_applied" ?
+      (latestProfileEvent.data.custom ? "Custom instructions apply to the next answer." : "Built-in instructions apply to the next answer.") :
+      "Applying instructions…";
   const isAnswerActive = (currentStage: Stage) =>
     currentStage === "retrieving" ||
     currentStage === "thinking" ||
@@ -2285,11 +2371,33 @@ export default function Page() {
             config={config}
             setConfig={setConfig}
             ttsOptions={ttsOptions}
-            onReset={() => setConfig(defaultConfig)}
+            onTeachingStyleChange={(teachingStyle) => {
+              setConfig((current) => ({ ...current, teachingStyle }));
+              sendTeachingProfile(teachingStyle, promptDraftsRef.current);
+            }}
+            onReset={() => {
+              setConfig(defaultConfig);
+              sendTeachingProfile(defaultConfig.teachingStyle, promptDraftsRef.current);
+            }}
+            promptEditor={<TeachingPromptEditor style={config.teachingStyle} catalog={promptCatalog}
+              drafts={promptDrafts} connected={connected} status={profileStatus}
+              error={promptCatalogError || profileError}
+              onChange={(value) => {
+                const next = { ...promptDraftsRef.current, [config.teachingStyle]: value };
+                savePromptDrafts(next);
+                sendTeachingProfile(config.teachingStyle, next);
+              }}
+              onReset={() => {
+                const next = { ...promptDraftsRef.current };
+                delete next[config.teachingStyle];
+                savePromptDrafts(next);
+                sendTeachingProfile(config.teachingStyle, next);
+              }}
+              onRetry={() => setPromptCatalogAttempt((attempt) => attempt + 1)} />}
           />
 
-          <div className="grid h-[calc(100vh-1.5rem)] max-h-[calc(100vh-1.5rem)] min-h-0 gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(640px,0.82fr)]">
-            <div className="flex h-full min-h-0 flex-col">
+          <div className="grid gap-3 xl:h-[calc(100vh-1.5rem)] xl:max-h-[calc(100vh-1.5rem)] xl:min-h-0 xl:grid-cols-[minmax(0,1.55fr)_minmax(640px,0.82fr)]">
+            <div className="flex h-[70vh] max-h-[800px] min-h-[420px] flex-col xl:h-full xl:max-h-none xl:min-h-0">
               <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
                 <ConversationPanel
                   messages={messages}

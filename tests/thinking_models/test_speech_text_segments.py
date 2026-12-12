@@ -76,7 +76,7 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
         'np': np,
         'join_ready_fragments': join_ready_fragments,
     })
-    if chunker is ProsodyChunker:
+    if issubclass(chunker, ProsodyChunker):
         run.__globals__['ProsodyChunkerConfig'] = ProsodyChunkerConfig
     playback = Mock()
     playback.interrupted = threading.Event()
@@ -221,6 +221,28 @@ class SpeechTextSegmentsTest(unittest.TestCase):
         phrases = [request[0].strip() for request in tts.requests if request and request[0].strip()]
         self.assertEqual(' '.join(phrases), text)
         self.assertGreater(max(map(len, phrases)), 118)
+
+    def test_qwen_cuda_keeps_first_phrase_fast_and_gives_later_phrases_more_context(self):
+        observed = []
+        class CaptureChunker(ProsodyChunker):
+            def __init__(self, config):
+                observed.append(config)
+                super().__init__(config)
+        class CudaQwen(StreamingTTS):
+            cfg = types.SimpleNamespace(mode='streaming')
+            _server_backend = 'cuda'
+            buffer_segment_playback = False
+        text = ('A decision tree learns rules. '
+                'It starts with a useful question about the data, then follows one of the resulting branches '
+                'until it reaches a prediction. What question might separate spam emails?')
+        tts = CudaQwen()
+        run_pipeline('stream-input', tts, pieces=[text], chunker=CaptureChunker,
+                     args_overrides={'tts_backend': 'qwen3'})
+        phrases = [request[0].strip() for request in tts.requests if request and request[0].strip()]
+        self.assertEqual(phrases[0], 'A decision tree learns rules.')
+        self.assertEqual(' '.join(phrases), text)
+        self.assertEqual(observed[0].first_min_sentence_chars, 28)
+        self.assertEqual(observed[0].min_comma_chars, 95)
 
     def test_slow_models_begin_with_a_short_complete_sentence(self):
         class BufferedTTS(StreamingTTS):

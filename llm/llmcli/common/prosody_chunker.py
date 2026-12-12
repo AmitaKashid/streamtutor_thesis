@@ -34,7 +34,8 @@ class ProsodyChunker:
     # Avoid forcing a break immediately after a function word when a more
     # meaningful boundary is only one word away. The hard limit still wins.
     _weak_ending = re.compile(
-        r"(?:^|\s)(?:a|an|the|and|or|but|to|of|for|in|on|with|at|by|from|as|is|are|was|were)\s*$",
+        r"(?:^|\s)(?:a|an|the|and|or|but|to|of|for|in|on|with|at|by|from|as|is|are|was|were|"
+        r"that|which|whether|when|who|whose|we|you|they|it|us|them|our|your)\s*$",
         re.IGNORECASE,
     )
 
@@ -62,6 +63,17 @@ class ProsodyChunker:
         ending = self._buf.rstrip().rstrip("\"')]}*,;:")
         return bool(self._abbreviation.search(ending) or self._initials.search(ending)
                     or self._example_prefix.search(ending))
+
+    def _inside_brackets(self) -> bool:
+        """Avoid a punctuation break inside a parenthetical where possible."""
+        stack = []
+        closing = {')': '(', ']': '[', '}': '{'}
+        for char in self._buf:
+            if char in '([{':
+                stack.append(char)
+            elif char in closing and stack and stack[-1] == closing[char]:
+                stack.pop()
+        return bool(stack)
 
     def _should_flush_on_punct(self, ch: str) -> bool:
         buf_len = len(self._buf.strip())
@@ -121,7 +133,7 @@ class ProsodyChunker:
                 ending = self._closing_punctuation.search(self._buf.rstrip())
                 if ending and ending.group(1) in {".", ",", ";", ":"} and self._ends_with_abbreviation():
                     continue
-                if ending and self._should_flush_on_punct(ending.group(1)):
+                if ending and not self._inside_brackets() and self._should_flush_on_punct(ending.group(1)):
                     text = self._flush()
                     if text:
                         yield text
