@@ -92,5 +92,20 @@ class PedagogicalPromptTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 compose_prompt(style='socratic', user_query='Hi', output_mode=mode)
 
+    def test_style_methods_have_distinct_scaffolds_and_respect_student_requests(self):
+        # These are prompt contracts, not claims about generated learning outcomes.
+        self.assertIn('If they ask for an example, give a concrete, consistent example', socratic.METHOD)
+        self.assertIn('without the slides', inquiry.METHOD)
+        self.assertIn('do not claim a test was run or invent evidence', inquiry.METHOD)
+        self.assertIn('avoid guessing their level', adaptive.METHOD)
+        self.assertIn('Never invent a learner profile', adaptive.METHOD)
+        self.assertIn('Do not agree merely to be polite', collaborative.METHOD)
+        for module in (socratic, inquiry, adaptive, collaborative):
+            with self.subTest(style=module.__name__):
+                self.assertIn('Goal:', module.METHOD)
+                self.assertIn('no questions', module.METHOD)
+                self.assertIn('full', module.METHOD)
+                self.assertLessEqual(len(module.METHOD), 3000)
+
 if __name__ == '__main__':
     unittest.main()

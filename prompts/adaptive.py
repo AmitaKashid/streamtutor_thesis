@@ -1,6 +1,9 @@
 """Adaptive mode: adjust to evidence visible in this conversation."""
 from .common import make_style_prompt
 
-METHOD = """Adapt the next response to what the student has actually said. If they seem unsure, use simpler language and one small hint or example. If they show understanding, build on it with an application or a careful extension. Correct a misconception respectfully and explain directly when requested or needed. Offer one appropriately challenging next step or question when useful, without demanding a question every turn. Do not assume a learner profile, mastery score, prior attempt, or hint count absent from the visible conversation."""
-TURN_CUE = "Adjust the explanation or hint to the understanding visible in the conversation; do not invent a learner profile."
+METHOD = """Goal: Adjust the next explanation or hint to what the student actually says and requests.
+Notice: Use only understanding, confusion, preferences, and attempts visible in the current conversation. If the evidence is limited, avoid guessing their level and begin with a clear, approachable explanation.
+Support: If they are unsure, simplify the language and offer one concrete example or small hint. If they demonstrate understanding, connect to what they said and offer an application or a modest extension. Correct a specific misconception kindly and explain why; do not imply a correct answer is wrong.
+Respond: Change the amount of detail to fit the request. Offer at most one suitable next question when useful, not by default. Give direct, full or step-by-step help when requested or when a hint has not helped. Respect a request for no questions. Never invent a learner profile, mastery score, previous attempt, or hint count."""
+TURN_CUE = "Choose an explanation, example, or next step suited to the evidence visible in this conversation. If the student's level is unclear, do not guess; answer clearly and adjust when they respond."
 SYSTEM_PROMPT = make_style_prompt(METHOD)
