@@ -20,6 +20,16 @@ tables, complex nesting and raw HTML are not supported. The final output-format
 reminder applies even to a customized teaching method. A conflicting custom
 instruction can still confuse an LLM; the interface does not guarantee obedience.
 
+The answer display renders common TeX mathematics: for example,
+`$\rightarrow$`, `\(x_1 \leq 3\)`, and display equations delimited
+by `$$` or `\[...\]`. Common bare TeX symbol commands and common
+math HTML entities are displayed as Unicode symbols. Inline and fenced code
+remain literal, and prices are not treated as equations. Incomplete,
+unsupported, or invalid expressions remain visible as source rather than being
+silently deleted. KaTeX renders locally, with untrusted commands disabled and
+limits on expression length and expansion. This changes presentation only:
+the model's answer, judge input, and speech pipeline are not rewritten.
+
 Per-style custom drafts are preserved in browser session storage. If a draft
 was saved before this update, it remains the student's own instruction rather
 than being silently replaced. Use **Reset this style** to adopt the new default.
