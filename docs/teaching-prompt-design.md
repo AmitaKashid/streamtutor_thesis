@@ -53,6 +53,21 @@ and lists. For spoken output, listen for pronunciation, pacing and pauses. A
 short answer, question mark, Markdown count or synthetic TTS probe alone is not
 a measure of learning, factuality, naturalness or satisfaction.
 
+For a quick two-request comparison using the Qwen LLM tunnel, run this from a
+Windows Command Prompt while the tutor is idle:
+
+```bat
+.venv\Scripts\python.exe scripts\evaluate_answer_formats.py --url http://127.0.0.1:8008 --style socratic --case intro --output answer-formats-intro.jsonl
+```
+
+Omit `--case intro` for five paired cases (10 requests), or use `--style all`
+as well for 40 requests. The output path must be new. The script records the
+model IDs reported by the endpoint, prompt hashes, delivery mode, complete or
+truncated status, and answers. It uses a fixed slide, not live retrieval, and
+calls the LLM only; listen in the application to assess speech. The cases and
+the simulated follow-up are synthetic. Read the answers rather than treating
+the script as an automatic quality score.
+
 Prompt version and output mode must be kept separate when comparing study
 results; changing the prompts can change outcome distributions. The automated
 tests use fake providers and check routing, format instructions, and rendering;
