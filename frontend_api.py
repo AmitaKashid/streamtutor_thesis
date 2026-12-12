@@ -18,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import webrtcvad
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 
@@ -45,6 +46,7 @@ from app.live_captions import warm_live_captions, live_caption_model
 from app.conversation_delivery import ConversationDelivery
 from app.request_lifecycle import close_session_requests, register_session_request
 from rag.rag_retrieve import RagRetriever
+from rag.source_files import resolve_slide_pdf
 from stt.stt_backends import create_backend
 from stt.vad_segmenter import VADSegmenter, TARGET_SR
 from tts.base_engine import BaseTTSEngine
@@ -152,8 +154,8 @@ JUDGE_OUTPUT_PATH = (
 
 TTS_BACKEND_NAME = "kokoro"  # or "chatterbox"
 ENABLE_RAG = True
-RAG_CONFIG_PATH = "configs/retrieval.yaml"
-RAG_TOP_K = 2
+RAG_CONFIG_PATH = os.getenv("STREAMTUTOR_RAG_CONFIG", "configs/retrieval.yaml")
+RAG_TOP_K = 3
 TEACHING_STYLE = "socratic"
 
 STT_BACKEND_NAME = "faster-whisper"
@@ -719,6 +721,15 @@ def health():
     bridge = _runtime_v1_bridge
     judge_state = bridge.service.readiness_state if bridge is not None else 'disabled'
     return {"ok": True, "judge": judge_state}
+
+@app.get("/rag/source/{filename}")
+def slide_source(filename: str):
+    """Serve the cited original PDF for inspection, not arbitrary local files."""
+    path = resolve_slide_pdf(PROJECT_ROOT / "data" / "pdfs", filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Slide PDF not found")
+    return FileResponse(path, media_type="application/pdf", filename=path.name, content_disposition_type="inline")
+
 
 @app.get("/models")
 def list_models():

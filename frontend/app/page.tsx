@@ -69,6 +69,11 @@ interface SourceItem {
   subtitle?: string;
   snippet?: string;
   score?: number;
+  score_kind?: string;
+  source_pdf?: string;
+  pdf_page?: number;
+  overlay_pages?: number[];
+  used_in_context?: boolean;
 }
 
 interface MetricState {
@@ -250,7 +255,7 @@ const defaultConfig: TutorConfig = {
   qwen3Speaker: "Vivian",
   qwen3Language: "en",
   ragEnabled: true,
-  ragTopK: 2,
+  ragTopK: 3,
   teachingStyle: "socratic",
   conversationContext: true,
   conversationMaxTurns: "5",
@@ -1939,7 +1944,37 @@ function SourcesPanel({ sources }: { sources: SourceItem[] }) {
               <div className="font-semibold text-slate-900">{source.title}</div>
               {source.subtitle ? <div className="mt-1 text-xs font-semibold text-blue-700">{source.subtitle}</div> : null}
               {source.snippet ? <p className="mt-2 text-sm leading-6 text-slate-600">{source.snippet}</p> : null}
-              {typeof source.score === "number" ? <div className="mt-2 text-xs text-slate-500">Score: {source.score.toFixed(4)}</div> : null}
+              {source.source_pdf && typeof source.pdf_page === "number" && source.pdf_page > 0 ? (
+                <a
+                  className="mt-2 inline-block text-sm font-medium text-blue-700 underline hover:text-blue-900"
+                  href={`http://127.0.0.1:8001/rag/source/${encodeURIComponent(source.source_pdf)}#page=${source.pdf_page}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open original PDF, page {source.pdf_page}
+                </a>
+              ) : null}
+              {source.source_pdf && source.overlay_pages?.length ? (
+                <div className="mt-1 text-xs text-slate-600">
+                  Earlier slide builds: {source.overlay_pages.map((page, index) => (
+                    <span key={page}>
+                      {index ? ", " : ""}
+                      <a className="text-blue-700 underline" target="_blank" rel="noopener noreferrer"
+                         href={`http://127.0.0.1:8001/rag/source/${encodeURIComponent(source.source_pdf!)}#page=${page}`}>
+                        {page}
+                      </a>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {source.used_in_context === false ? (
+                <div className="mt-2 text-xs text-amber-800">Retrieved, but not sent to the tutor because the context was full.</div>
+              ) : null}
+              {typeof source.score === "number" ? (
+                <div className="mt-2 text-xs text-slate-500">
+                  {source.score_kind === "rrf" ? "Rank-fusion score" : "Similarity score"}: {source.score.toFixed(4)}
+                </div>
+              ) : null}
             </div>
           ))
         )}

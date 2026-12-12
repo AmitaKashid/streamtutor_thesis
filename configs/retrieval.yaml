@@ -1,24 +1,14 @@
-# configs/retrieval.yaml
-
-# Embedding model used for building and querying the index
+# Fixed, tested slide-aware index; rebuilding is an explicit offline operation.
+retrieval_mode: "hybrid"
 embedding_model: "BAAI/bge-small-en-v1.5"
-
-# Chunk file used for embeddings (slide-level chunks = 1 chunk per slide)
-kb_chunks_path: "data/kb/chunks_slide_level.jsonl"
-
-# Full slide texts used for context formatting (for citations/metadata)
 kb_slides_path: "data/kb/slides_clean.jsonl"
-
-# Where the vector index is stored
-index_dir: "data/index"
-index_name: "bge_small_slide_level"   # produces data/index/bge_small_slide_level.npz
-
-# Runtime retrieval parameters
-top_k: 5
-
-# device: auto|cpu|cuda
+pdf_dir: "data/pdfs"
+manifest_path: "data/kb/slide_aware_manifest_v1.json"
+slide_aware_corpus_path: "data/kb/slide_aware_v1.jsonl"
+slide_aware_index_path: "data/index/slide_aware_bge_small_v1.npz"
+rrf_constant: 10
+rrf_depth: 20
+# The frontend lets the learner change this per session.
+top_k: 3
 device: "auto"
-batch_size: 64
-
-# Optional: keep context short to reduce LLM latency
 max_context_chars: 6000
