@@ -1983,6 +1983,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if isinstance(enabled, bool):
                     # Replace the namespace: a running turn holds its own snapshot.
                     args = SimpleNamespace(**{**vars(args), "tts_enabled": enabled})
+                    active_config = {**active_config, "tts_enabled": enabled}
                 continue
 
             if action == "browser_caption_progress":

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import evaluate_teaching_dialogue as pilot
+from prompts.common import PROMPT_SET_VERSION
 
 
 class TeachingDialoguePilotTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class TeachingDialoguePilotTests(unittest.TestCase):
             rows = [json.loads(line) for line in output.read_text(encoding='utf-8').splitlines()]
             self.assertEqual(len(rows), 10)
             self.assertEqual(generate.call_count, 10)
-            self.assertEqual({row['version'] for row in rows}, {'pedagogy-v1.4.0', 'pedagogy-v1.6.0'})
+            self.assertEqual({row['version'] for row in rows}, {'pedagogy-v1.4.0', PROMPT_SET_VERSION})
             self.assertEqual({row['case_id'] for row in rows},
                              {'intro', 'followup', 'slide_data', 'no_questions', 'detail'})
             self.assertTrue(all(row['rag_mode'] == 'fixed_slide_not_live_retrieval' for row in rows))
@@ -34,7 +35,7 @@ class TeachingDialoguePilotTests(unittest.TestCase):
             self.assertTrue(all(row['human_review'] for row in rows))
             self.assertTrue(all('quality_score' not in row for row in rows))
             self.assertTrue(all(row['example_context'] == ('source' if row['case_id'] == 'slide_data' else 'everyday')
-                                for row in rows if row['version'] == 'pedagogy-v1.6.0'))
+                                for row in rows if row['version'] == PROMPT_SET_VERSION))
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(pilot.main(['--output', str(output)]), 1)
 

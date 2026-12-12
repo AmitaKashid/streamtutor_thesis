@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from prompts import adaptive, collaborative, inquiry, socratic
-from prompts.common import PROMPT_SET_VERSION, SHARED_POLICY, VOICE_POLICY
+from prompts.common import PROMPT_SET_VERSION, SHARED_POLICY, VOICE_POLICY, WRITTEN_POLICY
 from prompts.registry import compose_prompt, get_style_prompt
 from app.conversation_context import contextual_user_query
 
@@ -12,7 +12,7 @@ from app.conversation_context import contextual_user_query
 class PedagogicalPromptTests(unittest.TestCase):
     def test_four_modes_share_policy_but_have_distinct_methods(self):
         modules = (socratic, inquiry, adaptive, collaborative)
-        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.6.0')
+        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.7.0')
         self.assertEqual(len({module.METHOD for module in modules}), 4)
         for module in modules:
             with self.subTest(module=module.__name__):
@@ -71,6 +71,26 @@ class PedagogicalPromptTests(unittest.TestCase):
     def test_invalid_style_remains_explicit(self):
         with self.assertRaises(ValueError):
             get_style_prompt('unknown')
+
+    def test_each_style_and_custom_method_supports_both_output_modes(self):
+        for style in ('socratic', 'inquiry', 'adaptive', 'collaborative'):
+            for custom in (None, 'Use examples about bicycles.'):
+                for mode, expected, other in (('spoken', VOICE_POLICY, WRITTEN_POLICY),
+                                              ('written', WRITTEN_POLICY, VOICE_POLICY)):
+                    with self.subTest(style=style, custom=custom, mode=mode):
+                        prompt = compose_prompt(style=style, user_query='Explain entropy.',
+                                                context='Evidence.', teaching_prompt=custom, output_mode=mode)
+                        self.assertEqual(prompt.count(SHARED_POLICY), 1)
+                        self.assertEqual(prompt.count(expected), 1)
+                        self.assertNotIn(other, prompt)
+                        self.assertIn('[CONTEXT]\nEvidence.', prompt)
+                        self.assertIn('[OUTPUT FORMAT]', prompt)
+                        self.assertLess(prompt.index('[OUTPUT FORMAT]'), prompt.index('[ASSISTANT]'))
+                        if custom:
+                            self.assertIn(custom, prompt)
+        for mode in ('invalid', None, []):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                compose_prompt(style='socratic', user_query='Hi', output_mode=mode)
 
 if __name__ == '__main__':
     unittest.main()
