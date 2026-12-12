@@ -351,8 +351,8 @@ def apply_runtime_config(base_args, config: dict | None):
         runtime_args.rag = bool(config.get("rag"))
 
     runtime_args.rag_top_k = _safe_int(
-        config.get("rag_top_k", getattr(runtime_args, "rag_top_k", 2)),
-        default=getattr(runtime_args, "rag_top_k", 2) or 2,
+        config.get("rag_top_k", getattr(runtime_args, "rag_top_k", 3)),
+        default=getattr(runtime_args, "rag_top_k", 3) or 3,
         min_value=1,
         max_value=10,
     )
@@ -832,24 +832,25 @@ def run_llm_tts_pipeline(
                 print(f"    {i}. id={id_value} | score={score:.4f}")
             else:
                 print(f"    {i}. id={id_value}")
-            emit({
-                "type": "sources",
-                "data": [
-                    {
-                        "id": str(chunk_id or slide_id or f"source_{i}"),
-                        "title": str(chunk_id or slide_id or "Retrieved source"),
-                        "subtitle": f"Top-{i}",
-                        "snippet": getattr(h, "text", "")[:220] if hasattr(h, "text") else "",
-                        "score": float(score) if score is not None else None,
-                    }
-                    for i, h in enumerate(hits, 1)
-                    for chunk_id, slide_id, score in [(
-                        getattr(h, "chunk_id", None),
-                        getattr(h, "slide_id", None),
-                        getattr(h, "score", None),
-                    )]
-                ],
-            })
+        # Emit once, including an empty list when nothing was retrieved.
+        emit({
+            "type": "sources",
+            "data": [
+                {
+                    "id": str(getattr(h, "chunk_id", None) or getattr(h, "slide_id", None) or f"source_{i}"),
+                    "title": str(getattr(h, "title", None) or getattr(h, "slide_id", None) or "Retrieved source"),
+                    "subtitle": f"Result {i}",
+                    "snippet": str(getattr(h, "text", ""))[:220],
+                    "score": float(h.score) if getattr(h, "score", None) is not None else None,
+                    "score_kind": getattr(h, "score_kind", "cosine"),
+                    "source_pdf": getattr(h, "source_pdf", ""),
+                    "pdf_page": getattr(h, "slide_number", None),
+                    "overlay_pages": list(getattr(h, "overlay_pages", ())),
+                    "used_in_context": f"[{getattr(h, 'slide_id', '')} | " in context,
+                }
+                for i, h in enumerate(hits, 1)
+            ],
+        })
         # A valid retrieval that returns no hits still has a measured latency.
         emit({"type": "metrics", "data": {"ragLatency": rag_time, "ragFollowupAnchored": retrieval_anchored}})
 

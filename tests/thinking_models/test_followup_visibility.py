@@ -11,15 +11,15 @@ from prompts.registry import compose_prompt
 
 
 class FollowupVisibilityTests(unittest.TestCase):
-    def run_turn(self, memory, *, transcript='Explain with example', interruption=None):
+    def run_turn(self, memory, *, transcript='Explain with example', interruption=None, source_hits=None, source_context=''):
         queries, prompts, events = [], [], []
 
         class Retriever:
             def retrieve(self, query, top_k):
                 queries.append((query, top_k))
-                return []
+                return list(source_hits or [])
             def format_context(self, hits):
-                return ''
+                return source_context
 
         class Provider:
             def stream(self, prompt):
@@ -50,7 +50,8 @@ class FollowupVisibilityTests(unittest.TestCase):
         self.assertIn('What is a decision tree?', query)
         self.assertIn('Explain with example', query)
         self.assertIn('What is a decision tree?', prompt)
-        self.assertTrue(any(event.get('data', {}).get('ragFollowupAnchored') is True for event in events))
+        self.assertIn({'type': 'sources', 'data': []}, events)
+        self.assertTrue(any(event.get('type') == 'metrics' and event.get('data', {}).get('ragFollowupAnchored') is True for event in events))
 
     def test_history_cutoff_does_not_add_a_hidden_user_question(self):
         memory = load_memory_class()(max_chars=20)
@@ -58,14 +59,28 @@ class FollowupVisibilityTests(unittest.TestCase):
         query, prompt, events = self.run_turn(memory)
         self.assertEqual(query, 'Explain with example')
         self.assertNotIn('What is a decision tree?', prompt)
-        self.assertTrue(any(event.get('data', {}).get('ragFollowupAnchored') is False for event in events))
+        self.assertTrue(any(event.get('type') == 'metrics' and event.get('data', {}).get('ragFollowupAnchored') is False for event in events))
 
     def test_interruption_does_not_inherit_an_unrelated_older_topic(self):
         memory = load_memory_class()()
         memory.add_turn('What is a decision tree?', 'An answer.')
         query, _, events = self.run_turn(memory, interruption='Explain that')
         self.assertEqual(query, 'Explain that')
-        self.assertTrue(any(event.get('data', {}).get('ragFollowupAnchored') is False for event in events))
+        self.assertTrue(any(event.get('type') == 'metrics' and event.get('data', {}).get('ragFollowupAnchored') is False for event in events))
+
+    def test_sources_distinguish_retrieved_from_context_sent(self):
+        hits = [types.SimpleNamespace(slide_id='s1', source_pdf='slides.pdf', slide_number=2,
+                    title='A slide', text='A passage', score=.2, score_kind='rrf', overlay_pages=(1,)),
+                types.SimpleNamespace(slide_id='s2', source_pdf='slides.pdf', slide_number=3,
+                    title='Another slide', text='A passage', score=.1, score_kind='rrf', overlay_pages=())]
+        _, _, events = self.run_turn(load_memory_class()(), source_hits=hits,
+                                     source_context='[s1 | slides.pdf | PDF page 2]\nA passage')
+        sources = next(event['data'] for event in events if event.get('type') == 'sources')
+        self.assertEqual(len(sources), 2)
+        self.assertEqual((sources[0]['pdf_page'], sources[0]['overlay_pages'], sources[0]['score_kind']),
+                         (2, [1], 'rrf'))
+        self.assertTrue(sources[0]['used_in_context'])
+        self.assertFalse(sources[1]['used_in_context'])
 
     def test_only_visible_student_source_request_selects_source_guidance(self):
         memory = load_memory_class()()

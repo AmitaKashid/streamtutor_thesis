@@ -80,3 +80,6 @@ judge_outputs/
 # Keep downloaded model weights ignored.
 !llm/llmcli/models/
 !llm/llmcli/models/*.py
+
+# Local re-runs of the RAG research benchmark
+experiments/slide_rag/local-results/
