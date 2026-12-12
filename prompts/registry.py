@@ -4,12 +4,20 @@ from __future__ import annotations
 from typing import Optional
 
 from . import socratic, inquiry, adaptive, collaborative
+from .common import make_style_prompt
 
 _STYLE_MAP = {
     "socratic": socratic.SYSTEM_PROMPT,
     "inquiry": inquiry.SYSTEM_PROMPT,
     "adaptive": adaptive.SYSTEM_PROMPT,
     "collaborative": collaborative.SYSTEM_PROMPT,
+}
+
+_STYLE_MODULES = {
+    "socratic": socratic,
+    "inquiry": inquiry,
+    "adaptive": adaptive,
+    "collaborative": collaborative,
 }
 
 _TURN_CUES = {
@@ -38,11 +46,19 @@ _EXAMPLE_CUES = {
 }
 
 
-def get_style_prompt(style: str) -> str:
+def get_style_method(style: str) -> str:
     style = (style or "socratic").strip().lower()
-    if style not in _STYLE_MAP:
+    if style not in _STYLE_MODULES:
         raise ValueError(f"Unknown teaching style: {style}. Choose from {list(_STYLE_MAP.keys())}")
-    return _STYLE_MAP[style]
+    return _STYLE_MODULES[style].METHOD
+
+
+def get_style_prompt(style: str, teaching_prompt: Optional[str] = None) -> str:
+    style = (style or "socratic").strip().lower()
+    default_method = get_style_method(style)
+    if teaching_prompt is None or teaching_prompt == default_method:
+        return _STYLE_MAP[style]
+    return make_style_prompt(teaching_prompt)
 
 
 def compose_prompt(
@@ -51,6 +67,7 @@ def compose_prompt(
     user_query: str,
     context: Optional[str] = None,
     example_context: str = "everyday",
+    teaching_prompt: Optional[str] = None,
 ) -> str:
     """
     Compose a single plain-text prompt suitable for llama.cpp / text-generation backends.
@@ -61,7 +78,11 @@ def compose_prompt(
       [USER] question
       [ASSISTANT] response
     """
-    sys_prompt = get_style_prompt(style).strip()
+    # Validate here too: callers outside the web API must not be able to
+    # bypass the same length and type checks used for a websocket update.
+    from .teaching_profiles import validate_teaching_prompt
+    teaching_prompt = validate_teaching_prompt(teaching_prompt)
+    sys_prompt = get_style_prompt(style, teaching_prompt).strip()
     uq = (user_query or "").strip()
     if example_context not in _EXAMPLE_CUES:
         raise ValueError(f"Unknown example context: {example_context}")
@@ -75,7 +96,14 @@ def compose_prompt(
 
     parts.append("[USER]\n" + uq)
     normalized_style = (style or "socratic").strip().lower()
-    parts.append("[TEACHING TURN GUIDANCE]\n" + _TURN_CUES[normalized_style]
-                 + "\n" + _EXAMPLE_CUES[example_context])
+    is_custom = teaching_prompt is not None and teaching_prompt != get_style_method(normalized_style)
+    if is_custom:
+        # A stock style cue must not silently undo an edited teaching method
+        # (for example, requiring a question after the student removed it).
+        guidance = ("Follow the selected teaching approach while answering the student's request. "
+                    "Keep examples understandable and do not invent facts or source details.")
+    else:
+        guidance = _TURN_CUES[normalized_style] + "\n" + _EXAMPLE_CUES[example_context]
+    parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     parts.append("[ASSISTANT]\n")
     return "\n\n".join(parts)

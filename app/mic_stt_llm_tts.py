@@ -375,6 +375,9 @@ def effective_config_payload(args) -> dict:
     Configuration confirmation sent back to frontend.
     This is useful for proving that frontend config was actually applied.
     """
+    from prompts.teaching_profiles import profile_metadata
+    prompt_info = profile_metadata(getattr(args, "teaching_style", None) or "socratic",
+                                   getattr(args, "teaching_prompt", None))
     return {
         "llm_model": getattr(args, "llm_model", None),
         "reasoning_budget_tokens": getattr(args, "reasoning_budget_tokens", None),
@@ -385,6 +388,8 @@ def effective_config_payload(args) -> dict:
         "rag_top_k": getattr(args, "rag_top_k", None),
         "teaching_style": getattr(args, "teaching_style", None),
         "teaching_prompt_version": PROMPT_SET_VERSION,
+        "teaching_prompt_custom": prompt_info["custom"],
+        "teaching_method_sha256": prompt_info["method_sha256"],
         "conversation_context": bool(getattr(args, "conversation_context", False)),
         "conversation_max_turns": getattr(args, "conversation_max_turns", 0),
     }
@@ -910,6 +915,7 @@ def run_llm_tts_pipeline(
         user_query=final_user_query,
         context=context if retriever is not None else None,
         example_context=example_mode,
+        teaching_prompt=getattr(args, "teaching_prompt", None),
     )
     print(f"[TEACHING] example context: {example_mode}")
     emit({

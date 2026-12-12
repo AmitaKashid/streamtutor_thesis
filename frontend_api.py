@@ -60,6 +60,7 @@ from tts.audio_cpp_warmup import AudioCppWarmup
 from tts.audio_cpp_engine import _server_lock
 from tts.breeze_voice import BreezeVoiceStore
 from tts.gpu_speech_resources import SpeechResources, WindowsSpeechHost
+from prompts.teaching_profiles import available_profiles, profile_metadata, update_profile
 
 app = FastAPI(title="LLMTutor Frontend API")
 _breeze_voice_store = BreezeVoiceStore()
@@ -501,6 +502,7 @@ def safe_int(value, default: int, min_value: int = 0, max_value: int | None = No
 
 
 def build_pipeline_args(config: dict | None = None):
+    from prompts.teaching_profiles import make_profile
     config = config or {}
 
     selected_model = config.get("llm_model", DEFAULT_LLM_MODEL)
@@ -525,9 +527,8 @@ def build_pipeline_args(config: dict | None = None):
         max_value=50,
     )
 
-    teaching_style = config.get("teaching_style", TEACHING_STYLE)
-    if teaching_style not in {"socratic", "adaptive", "inquiry", "collaborative"}:
-        teaching_style = TEACHING_STYLE
+    teaching_style, teaching_prompt = make_profile(
+        config.get("teaching_style", TEACHING_STYLE), config.get("teaching_prompt"))
 
     tts_backend = config.get("tts_backend", TTS_BACKEND_NAME)
     if not isinstance(tts_backend, str) or tts_backend not in speech_models():
@@ -575,6 +576,7 @@ def build_pipeline_args(config: dict | None = None):
 
         # Prompt
         teaching_style=teaching_style,
+        teaching_prompt=teaching_prompt,
 
         # TTS
         voice_prompt=None,
@@ -761,6 +763,12 @@ def list_stt_models():
 def list_tts_models():
     # Registration is checked here; the first real synthesis still verifies loading.
     return {"models": speech_model_choices(speech_models())}
+
+
+@app.get("/teaching/prompts")
+def list_teaching_prompts():
+    """Expose editable methods, not internal evidence or judge prompts."""
+    return available_profiles()
 
 
 @app.get("/tts/speakers")
@@ -1950,6 +1958,24 @@ async def websocket_endpoint(websocket: WebSocket):
                 enabled = data.get("thinking_enabled")
                 if isinstance(enabled, bool):
                     args = SimpleNamespace(**{**vars(args), "thinking_enabled": enabled})
+                continue
+
+            if action == "set_teaching_profile":
+                revision = data.get("revision")
+                if type(revision) is not int or not 0 <= revision <= 2**53 - 1:
+                    await ws_send({"type": "teaching_profile_error", "message": "Invalid update identifier."})
+                    continue
+                try:
+                    next_profile = update_profile(args, data.get("teaching_style"), data.get("teaching_prompt"))
+                except ValueError as exc:
+                    await ws_send({"type": "teaching_profile_error", "revision": revision, "message": str(exc)})
+                    continue
+                # Active turns already captured the previous namespace.
+                args = next_profile
+                active_config = {**active_config, "teaching_style": args.teaching_style,
+                                 "teaching_prompt": args.teaching_prompt}
+                await ws_send({"type": "teaching_profile_applied", "revision": revision,
+                               "data": profile_metadata(args.teaching_style, args.teaching_prompt)})
                 continue
 
             if action == "set_speech_output":
