@@ -1,0 +1,96 @@
+{
+  "python": "3.12.14",
+  "numpy": "2.3.5",
+  "onnxruntime": "1.31.1",
+  "faiss": "1.15.1",
+  "threads_onnx": 4,
+  "threads_faiss": 1,
+  "tokenizers": "0.23.3",
+  "poppler": "pdftotext version 24.02.0",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "models": {
+    "bge-small": [
+      "BAAI/bge-small-en-v1.5",
+      "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+      "onnx/model.onnx"
+    ],
+    "bge-base": [
+      "BAAI/bge-base-en-v1.5",
+      "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a",
+      "onnx/model.onnx"
+    ],
+    "e5-small": [
+      "intfloat/e5-small-v2",
+      "ffb93f3bd4047442299a41ebb6fa998a38507c52",
+      "model.onnx"
+    ]
+  },
+  "reranker": [
+    "cross-encoder/ms-marco-MiniLM-L6-v2",
+    "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+    "onnx/model.onnx"
+  ],
+  "query_encode_batch1": {
+    "bge-small": {
+      "p50_ms": 9.6307,
+      "p95_ms": 15.538
+    },
+    "bge-base": {
+      "p50_ms": 29.947,
+      "p95_ms": 45.3191
+    },
+    "e5-small": {
+      "p50_ms": 9.9932,
+      "p95_ms": 14.0843
+    }
+  },
+  "query_encode_repeats": 3,
+  "bm25_ranking_batch1": {
+    "slide": {
+      "p50_ms": 0.1383,
+      "p95_ms": 0.3685
+    },
+    "slide-repaired": {
+      "p50_ms": 0.129,
+      "p95_ms": 0.2855
+    }
+  },
+  "rerank_top8_batch": {
+    "p50_ms": 249.9606,
+    "p95_ms": 414.1069
+  },
+  "index_microbenchmark": {
+    "exact-ip": {
+      "p50_ms": 0.0088,
+      "p95_ms": 0.0112,
+      "serialized_bytes": 279597,
+      "neighbor_recall@10": 1.0,
+      "identical_top10_order_fraction": 1.0,
+      "top1_agreement_fraction": 1.0
+    },
+    "exact-l2": {
+      "p50_ms": 0.0084,
+      "p95_ms": 0.0108,
+      "serialized_bytes": 279597,
+      "neighbor_recall@10": 1.0,
+      "identical_top10_order_fraction": 1.0,
+      "top1_agreement_fraction": 1.0
+    },
+    "hnsw-ef16": {
+      "p50_ms": 0.0098,
+      "p95_ms": 0.0125,
+      "serialized_bytes": 305986,
+      "neighbor_recall@10": 0.9753086419753086,
+      "identical_top10_order_fraction": 0.7777777777777778,
+      "top1_agreement_fraction": 0.9753086419753086
+    },
+    "hnsw-ef64": {
+      "p50_ms": 0.0175,
+      "p95_ms": 0.0216,
+      "serialized_bytes": 305986,
+      "neighbor_recall@10": 0.9950617283950617,
+      "identical_top10_order_fraction": 0.9506172839506173,
+      "top1_agreement_fraction": 0.9753086419753086
+    }
+  }
+}

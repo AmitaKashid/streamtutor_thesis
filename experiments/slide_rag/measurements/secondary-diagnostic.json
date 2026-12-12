@@ -1,0 +1,1859 @@
+{
+  "description": "Previously authored judge-evaluation questions with relevant source-page anchors; page labels are provisional and not exhaustive. This is diagnostic only, not a held-out human-labeled gold set. The candidate was fixed using development questions before this run.",
+  "results": [
+    {
+      "question_id": "conv-01-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "UND:3",
+        "UND:7",
+        "UND:8"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E1:14",
+        "NB:20",
+        "E1:31",
+        "E1:3",
+        "E1:32"
+      ]
+    },
+    {
+      "question_id": "conv-01-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "UND:3",
+        "UND:7",
+        "UND:8"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "UND:6",
+        "UND:20",
+        "UND:11",
+        "E1:32",
+        "E1:14"
+      ]
+    },
+    {
+      "question_id": "conv-01-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "UND:3",
+        "UND:7"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "E1:4",
+        "E1:3",
+        "UND:7",
+        "E1:5",
+        "UND:4"
+      ]
+    },
+    {
+      "question_id": "conv-01-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "UND:3",
+        "UND:7"
+      ],
+      "rank": 8,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.125,
+      "top5": [
+        "E2:13",
+        "E2:21",
+        "E2:20",
+        "UND:20",
+        "UND:6"
+      ]
+    },
+    {
+      "question_id": "conv-01-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "UND:8",
+        "UND:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "UND:18",
+        "FEAT:5",
+        "NB:12",
+        "FEAT:6",
+        "NB:2"
+      ]
+    },
+    {
+      "question_id": "conv-01-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "UND:8",
+        "UND:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "NB:12",
+        "NB:20",
+        "NB:2",
+        "UND:18",
+        "NB:3"
+      ]
+    },
+    {
+      "question_id": "conv-03-t01",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:7",
+        "FEAT:19",
+        "CL:64",
+        "FEAT:18",
+        "CL:66"
+      ]
+    },
+    {
+      "question_id": "conv-03-t01",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:7",
+        "FEAT:19",
+        "DT:6",
+        "FEAT:17",
+        "CL:75"
+      ]
+    },
+    {
+      "question_id": "conv-03-t02",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:7"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "DT:21",
+        "DT:8",
+        "DT:18",
+        "DT:3",
+        "DT:31"
+      ]
+    },
+    {
+      "question_id": "conv-03-t02",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:7"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "DT:21",
+        "DT:20",
+        "DT:34",
+        "DT:26",
+        "DT:14"
+      ]
+    },
+    {
+      "question_id": "conv-03-t03",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:10",
+        "DT:11",
+        "DT:12",
+        "DT:13",
+        "DT:14",
+        "DT:25",
+        "DT:9"
+      ],
+      "rank": 9,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.1111111111111111,
+      "top5": [
+        "DT:34",
+        "DT:21",
+        "DT:20",
+        "DT:26",
+        "DT:3"
+      ]
+    },
+    {
+      "question_id": "conv-03-t03",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:10",
+        "DT:11",
+        "DT:12",
+        "DT:13",
+        "DT:14",
+        "DT:25",
+        "DT:9"
+      ],
+      "rank": 6,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.16666666666666666,
+      "top5": [
+        "DT:26",
+        "DT:20",
+        "DT:17",
+        "DT:16",
+        "E2:7"
+      ]
+    },
+    {
+      "question_id": "conv-04-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:12",
+        "DT:13",
+        "DT:14",
+        "DT:15",
+        "DT:17"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:15",
+        "DT:14",
+        "E1:42",
+        "E1:34",
+        "FEAT:32"
+      ]
+    },
+    {
+      "question_id": "conv-04-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:12",
+        "DT:13",
+        "DT:14",
+        "DT:15",
+        "DT:17"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:17",
+        "FEAT:33",
+        "E1:42",
+        "DT:14",
+        "E2:26"
+      ]
+    },
+    {
+      "question_id": "conv-04-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:25",
+        "DT:27"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:25",
+        "DT:26",
+        "DT:28",
+        "DT:27",
+        "DT:29"
+      ]
+    },
+    {
+      "question_id": "conv-04-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:25",
+        "DT:27"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "DT:30",
+        "DT:26",
+        "DT:16",
+        "FEAT:33",
+        "DT:17"
+      ]
+    },
+    {
+      "question_id": "conv-04-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:13",
+        "DT:15"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "DT:21",
+        "DT:26",
+        "DT:15",
+        "DT:30",
+        "DT:3"
+      ]
+    },
+    {
+      "question_id": "conv-04-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:13",
+        "DT:15"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E2:9",
+        "DT:20",
+        "E1:6",
+        "DT:17",
+        "DT:6"
+      ]
+    },
+    {
+      "question_id": "conv-05-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:24",
+        "DT:25",
+        "DT:27"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "FEAT:38",
+        "DT:24",
+        "FEAT:46",
+        "FEAT:39",
+        "FEAT:3"
+      ]
+    },
+    {
+      "question_id": "conv-05-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:24",
+        "DT:25",
+        "DT:27"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:24",
+        "DT:4",
+        "FEAT:41",
+        "DT:5",
+        "DT:26"
+      ]
+    },
+    {
+      "question_id": "conv-05-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:21",
+        "DT:22"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:21",
+        "DT:19",
+        "DT:11",
+        "DT:9",
+        "DT:20"
+      ]
+    },
+    {
+      "question_id": "conv-05-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:21",
+        "DT:22"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:21",
+        "DT:20",
+        "DT:11",
+        "DT:22",
+        "FEAT:41"
+      ]
+    },
+    {
+      "question_id": "conv-05-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "DT:27",
+        "DT:28",
+        "DT:29",
+        "DT:30"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "FEAT:33",
+        "DT:30",
+        "DT:29",
+        "FEAT:32",
+        "DT:26"
+      ]
+    },
+    {
+      "question_id": "conv-05-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "DT:27",
+        "DT:28",
+        "DT:29",
+        "DT:30"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "DT:30",
+        "FEAT:33",
+        "DT:26",
+        "E2:18",
+        "E2:17"
+      ]
+    },
+    {
+      "question_id": "conv-06-t01",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "NB:10",
+        "NB:11",
+        "NB:5",
+        "NB:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "NB:11",
+        "NB:10",
+        "NB:23",
+        "NB:5",
+        "NB:7"
+      ]
+    },
+    {
+      "question_id": "conv-06-t01",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "NB:10",
+        "NB:11",
+        "NB:5",
+        "NB:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "NB:11",
+        "NB:17",
+        "NB:6",
+        "NB:9",
+        "NB:22"
+      ]
+    },
+    {
+      "question_id": "conv-06-t02",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "NB:7",
+        "NB:8",
+        "NB:9"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "E2:15",
+        "NB:9",
+        "NB:7",
+        "E2:14",
+        "NB:8"
+      ]
+    },
+    {
+      "question_id": "conv-06-t02",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "NB:7",
+        "NB:8",
+        "NB:9"
+      ],
+      "rank": 4,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.25,
+      "top5": [
+        "NB:17",
+        "E2:14",
+        "NB:11",
+        "NB:9",
+        "NB:6"
+      ]
+    },
+    {
+      "question_id": "conv-06-t03",
+      "split": "calibration",
+      "config": "current",
+      "gold_anchor_pages": [
+        "NB:7",
+        "NB:8",
+        "NB:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "FEAT:25",
+        "FEAT:29",
+        "FEAT:24",
+        "FEAT:28",
+        "FEAT:27"
+      ]
+    },
+    {
+      "question_id": "conv-06-t03",
+      "split": "calibration",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "NB:7",
+        "NB:8",
+        "NB:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "FEAT:29",
+        "FEAT:36",
+        "FEAT:31",
+        "NB:22",
+        "FEAT:43"
+      ]
+    },
+    {
+      "question_id": "conv-07-t03",
+      "split": "robustness",
+      "config": "current",
+      "gold_anchor_pages": [
+        "NB:19",
+        "NB:20"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "NB:19",
+        "DT:21",
+        "DT:22",
+        "NB:22",
+        "CL:29"
+      ]
+    },
+    {
+      "question_id": "conv-07-t03",
+      "split": "robustness",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "NB:19",
+        "NB:20"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "DT:21",
+        "NB:19",
+        "DT:22",
+        "NB:17",
+        "E2:27"
+      ]
+    },
+    {
+      "question_id": "conv-08-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:10",
+        "CL:11",
+        "CL:12",
+        "CL:9"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "CL:13",
+        "CL:15",
+        "CL:11",
+        "CL:10",
+        "CL:9"
+      ]
+    },
+    {
+      "question_id": "conv-08-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:10",
+        "CL:11",
+        "CL:12",
+        "CL:9"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:9",
+        "CL:18",
+        "CL:13",
+        "CL:16",
+        "CL:12"
+      ]
+    },
+    {
+      "question_id": "conv-08-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:13",
+        "CL:14",
+        "CL:15"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:14",
+        "CL:6",
+        "CL:85",
+        "CL:86",
+        "CL:67"
+      ]
+    },
+    {
+      "question_id": "conv-08-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:13",
+        "CL:14",
+        "CL:15"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:14",
+        "CL:6",
+        "CL:16",
+        "CL:87",
+        "CL:93"
+      ]
+    },
+    {
+      "question_id": "conv-08-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:16"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "CL:9",
+        "CL:47",
+        "E2:20",
+        "CL:6",
+        "SIL:1"
+      ]
+    },
+    {
+      "question_id": "conv-08-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:16"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "CL:9",
+        "E2:21",
+        "CL:93",
+        "E2:20",
+        "CL:50"
+      ]
+    },
+    {
+      "question_id": "conv-09-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:21",
+        "CL:22",
+        "CL:23",
+        "CL:24"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:22",
+        "CL:23",
+        "CL:21",
+        "CL:24",
+        "CL:31"
+      ]
+    },
+    {
+      "question_id": "conv-09-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:21",
+        "CL:22",
+        "CL:23",
+        "CL:24"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "CL:31",
+        "CL:23",
+        "CL:24",
+        "CL:43",
+        "CL:41"
+      ]
+    },
+    {
+      "question_id": "conv-09-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:33",
+        "CL:35",
+        "CL:36",
+        "CL:37",
+        "CL:38",
+        "CL:39"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:36",
+        "CL:37",
+        "CL:33",
+        "CL:34",
+        "CL:35"
+      ]
+    },
+    {
+      "question_id": "conv-09-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:33",
+        "CL:35",
+        "CL:36",
+        "CL:37",
+        "CL:38",
+        "CL:39"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:37",
+        "CL:34",
+        "CL:35",
+        "FEAT:45",
+        "CL:50"
+      ]
+    },
+    {
+      "question_id": "conv-09-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:39",
+        "CL:40",
+        "CL:43",
+        "CL:48",
+        "CL:49"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E1:15",
+        "E1:16",
+        "E1:42",
+        "E2:17",
+        "FEAT:5"
+      ]
+    },
+    {
+      "question_id": "conv-09-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:39",
+        "CL:40",
+        "CL:43",
+        "CL:48",
+        "CL:49"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:49",
+        "CL:48",
+        "E2:13",
+        "E2:23",
+        "E2:45"
+      ]
+    },
+    {
+      "question_id": "conv-10-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "CL:55",
+        "CL:56",
+        "CL:57",
+        "CL:58"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:57",
+        "CL:67",
+        "CL:69",
+        "CL:68",
+        "CL:59"
+      ]
+    },
+    {
+      "question_id": "conv-10-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "CL:55",
+        "CL:56",
+        "CL:57",
+        "CL:58"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "CL:57",
+        "CL:67",
+        "CL:61",
+        "CL:56",
+        "CL:66"
+      ]
+    },
+    {
+      "question_id": "conv-10-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "SIL:2",
+        "SIL:3"
+      ],
+      "rank": 4,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.25,
+      "top5": [
+        "DT:12",
+        "DT:13",
+        "DT:14",
+        "SIL:3",
+        "E1:18"
+      ]
+    },
+    {
+      "question_id": "conv-10-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "SIL:2",
+        "SIL:3"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "SIL:3",
+        "CL:23",
+        "CL:30",
+        "NB:16",
+        "CL:24"
+      ]
+    },
+    {
+      "question_id": "conv-11-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "FEAT:10",
+        "FEAT:8",
+        "FEAT:9"
+      ],
+      "rank": 4,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.25,
+      "top5": [
+        "FEAT:43",
+        "FEAT:42",
+        "FEAT:22",
+        "FEAT:10",
+        "FEAT:21"
+      ]
+    },
+    {
+      "question_id": "conv-11-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "FEAT:10",
+        "FEAT:8",
+        "FEAT:9"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "FEAT:10",
+        "FEAT:22",
+        "FEAT:43",
+        "FEAT:41",
+        "FEAT:45"
+      ]
+    },
+    {
+      "question_id": "conv-11-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "FEAT:13",
+        "FEAT:14",
+        "FEAT:15"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "FEAT:38",
+        "FEAT:39",
+        "FEAT:18",
+        "FEAT:46",
+        "FEAT:12"
+      ]
+    },
+    {
+      "question_id": "conv-11-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "FEAT:13",
+        "FEAT:14",
+        "FEAT:15"
+      ],
+      "rank": 5,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.2,
+      "top5": [
+        "FEAT:12",
+        "FEAT:5",
+        "FEAT:41",
+        "SIL:3",
+        "FEAT:15"
+      ]
+    },
+    {
+      "question_id": "conv-11-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "FEAT:13",
+        "FEAT:14",
+        "FEAT:15",
+        "FEAT:16",
+        "FEAT:17",
+        "FEAT:18",
+        "FEAT:19"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "FEAT:39",
+        "FEAT:38",
+        "FEAT:13",
+        "FEAT:43",
+        "FEAT:32"
+      ]
+    },
+    {
+      "question_id": "conv-11-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "FEAT:13",
+        "FEAT:14",
+        "FEAT:15",
+        "FEAT:16",
+        "FEAT:17",
+        "FEAT:18",
+        "FEAT:19"
+      ],
+      "rank": 8,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.125,
+      "top5": [
+        "FEAT:43",
+        "FEAT:12",
+        "FEAT:45",
+        "E2:13",
+        "E1:34"
+      ]
+    },
+    {
+      "question_id": "conv-12-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "FEAT:38",
+        "FEAT:39",
+        "FEAT:40",
+        "FEAT:41",
+        "FEAT:42",
+        "FEAT:43"
+      ],
+      "rank": 7,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.14285714285714285,
+      "top5": [
+        "FEAT:3",
+        "FEAT:7",
+        "FEAT:4",
+        "FEAT:23",
+        "FEAT:44"
+      ]
+    },
+    {
+      "question_id": "conv-12-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "FEAT:38",
+        "FEAT:39",
+        "FEAT:40",
+        "FEAT:41",
+        "FEAT:42",
+        "FEAT:43"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "FEAT:45",
+        "FEAT:43",
+        "FEAT:41",
+        "E1:42",
+        "E2:44"
+      ]
+    },
+    {
+      "question_id": "conv-12-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "FEAT:25",
+        "FEAT:26",
+        "FEAT:30",
+        "FEAT:31"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "FEAT:30",
+        "DT:8",
+        "DT:3",
+        "DT:33",
+        "DT:18"
+      ]
+    },
+    {
+      "question_id": "conv-12-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "FEAT:25",
+        "FEAT:26",
+        "FEAT:30",
+        "FEAT:31"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "FEAT:30",
+        "FEAT:26",
+        "FEAT:47",
+        "FEAT:41",
+        "E1:23"
+      ]
+    },
+    {
+      "question_id": "conv-13-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E1:10",
+        "E1:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "DT:9",
+        "NB:3",
+        "DT:11",
+        "DT:10",
+        "NB:2"
+      ]
+    },
+    {
+      "question_id": "conv-13-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E1:10",
+        "E1:9"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E1:38",
+        "E1:37",
+        "FEAT:47",
+        "E2:45",
+        "NB:3"
+      ]
+    },
+    {
+      "question_id": "conv-13-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E1:35",
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:39",
+        "E1:38",
+        "E1:37",
+        "E1:40",
+        "FEAT:5"
+      ]
+    },
+    {
+      "question_id": "conv-13-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E1:35",
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:40",
+        "E1:39",
+        "E1:36",
+        "E1:38",
+        "E1:13"
+      ]
+    },
+    {
+      "question_id": "conv-13-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:37",
+        "E1:40",
+        "E1:39",
+        "E1:38",
+        "DT:26"
+      ]
+    },
+    {
+      "question_id": "conv-13-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40",
+        "NB:20"
+      ]
+    },
+    {
+      "question_id": "conv-14-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E1:23",
+        "E1:24",
+        "E1:25",
+        "E1:26",
+        "E1:27",
+        "E1:28"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:25",
+        "E2:20",
+        "E1:28",
+        "E2:36",
+        "E1:27"
+      ]
+    },
+    {
+      "question_id": "conv-14-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E1:23",
+        "E1:24",
+        "E1:25",
+        "E1:26",
+        "E1:27",
+        "E1:28"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E1:25",
+        "E1:28",
+        "E2:21",
+        "E2:15",
+        "E2:20"
+      ]
+    },
+    {
+      "question_id": "conv-14-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E1:34",
+        "E1:35",
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40",
+        "E1:41"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "E2:36",
+        "E1:40",
+        "E1:38",
+        "E1:37",
+        "E1:39"
+      ]
+    },
+    {
+      "question_id": "conv-14-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E1:34",
+        "E1:35",
+        "E1:36",
+        "E1:37",
+        "E1:38",
+        "E1:39",
+        "E1:40",
+        "E1:41"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "E2:36",
+        "E1:19",
+        "E1:37",
+        "E1:38",
+        "E1:39"
+      ]
+    },
+    {
+      "question_id": "conv-15-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:11",
+        "E2:12",
+        "E2:13",
+        "E2:5",
+        "E2:6",
+        "E2:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E2:7",
+        "E2:6",
+        "E2:5",
+        "E2:12",
+        "E2:13"
+      ]
+    },
+    {
+      "question_id": "conv-15-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:11",
+        "E2:12",
+        "E2:13",
+        "E2:5",
+        "E2:6",
+        "E2:7"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E2:7",
+        "E2:13",
+        "FEAT:43",
+        "UND:20",
+        "CL:90"
+      ]
+    },
+    {
+      "question_id": "conv-15-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:11",
+        "E2:12",
+        "E2:13",
+        "E2:14",
+        "E2:15",
+        "E2:16",
+        "E2:17",
+        "E2:18"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E2:26",
+        "E2:25",
+        "E2:36",
+        "E2:35",
+        "E2:33"
+      ]
+    },
+    {
+      "question_id": "conv-15-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:11",
+        "E2:12",
+        "E2:13",
+        "E2:14",
+        "E2:15",
+        "E2:16",
+        "E2:17",
+        "E2:18"
+      ],
+      "rank": null,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0,
+      "top5": [
+        "E2:26",
+        "FEAT:31",
+        "E1:25",
+        "CL:87",
+        "E2:36"
+      ]
+    },
+    {
+      "question_id": "conv-15-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:14",
+        "E2:15",
+        "E2:16",
+        "E2:17",
+        "E2:18",
+        "E2:19",
+        "E2:20",
+        "E2:21",
+        "E2:22",
+        "E2:23"
+      ],
+      "rank": 5,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.2,
+      "top5": [
+        "E2:12",
+        "E1:38",
+        "E1:37",
+        "E1:39",
+        "E2:19"
+      ]
+    },
+    {
+      "question_id": "conv-15-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:14",
+        "E2:15",
+        "E2:16",
+        "E2:17",
+        "E2:18",
+        "E2:19",
+        "E2:20",
+        "E2:21",
+        "E2:22",
+        "E2:23"
+      ],
+      "rank": 8,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.125,
+      "top5": [
+        "E2:9",
+        "E2:34",
+        "E1:19",
+        "E1:40",
+        "E2:27"
+      ]
+    },
+    {
+      "question_id": "conv-16-t01",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:25",
+        "E2:26",
+        "E2:27",
+        "E2:28",
+        "E2:29",
+        "E2:30",
+        "E2:31",
+        "E2:32",
+        "E2:33",
+        "E2:34"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "E2:35",
+        "E2:25",
+        "E2:33",
+        "E2:36",
+        "E2:34"
+      ]
+    },
+    {
+      "question_id": "conv-16-t01",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:25",
+        "E2:26",
+        "E2:27",
+        "E2:28",
+        "E2:29",
+        "E2:30",
+        "E2:31",
+        "E2:32",
+        "E2:33",
+        "E2:34"
+      ],
+      "rank": 2,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.5,
+      "top5": [
+        "E2:36",
+        "E2:26",
+        "E2:34",
+        "E2:9",
+        "E2:7"
+      ]
+    },
+    {
+      "question_id": "conv-16-t02",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:38"
+      ],
+      "rank": 5,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": true,
+      "mrr@10": 0.2,
+      "top5": [
+        "FEAT:18",
+        "FEAT:19",
+        "E1:27",
+        "E1:28",
+        "E2:38"
+      ]
+    },
+    {
+      "question_id": "conv-16-t02",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:38"
+      ],
+      "rank": 1,
+      "hit@2": true,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 1.0,
+      "top5": [
+        "E2:38",
+        "E2:49",
+        "FEAT:19",
+        "E1:25",
+        "E2:26"
+      ]
+    },
+    {
+      "question_id": "conv-16-t03",
+      "split": "selection",
+      "config": "current",
+      "gold_anchor_pages": [
+        "E2:40",
+        "E2:41",
+        "E2:42",
+        "E2:43",
+        "E2:44",
+        "E2:45",
+        "E2:46"
+      ],
+      "rank": 7,
+      "hit@2": false,
+      "hit@3": false,
+      "hit@5": false,
+      "mrr@10": 0.14285714285714285,
+      "top5": [
+        "E2:35",
+        "E2:36",
+        "E2:33",
+        "E2:34",
+        "E2:26"
+      ]
+    },
+    {
+      "question_id": "conv-16-t03",
+      "split": "selection",
+      "config": "candidate",
+      "gold_anchor_pages": [
+        "E2:40",
+        "E2:41",
+        "E2:42",
+        "E2:43",
+        "E2:44",
+        "E2:45",
+        "E2:46"
+      ],
+      "rank": 3,
+      "hit@2": false,
+      "hit@3": true,
+      "hit@5": true,
+      "mrr@10": 0.3333333333333333,
+      "top5": [
+        "E2:36",
+        "E2:34",
+        "E2:44",
+        "E2:41",
+        "E2:26"
+      ]
+    }
+  ]
+}
