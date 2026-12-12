@@ -17,6 +17,7 @@ def contextual_user_query(question: str, history: str, *, earlier_omitted: bool 
     parts.append('Answer the current user question directly, using earlier turns only as context. '
                  'Never claim that the user asked a different question or that a specific example was discussed '
                  'unless it appears in the visible history. If the user corrects a false memory, acknowledge the '
-                 'mistake briefly and answer their request. If they ask for an example, work through a clearly '
-                 'hypothetical example rather than inventing a previous one.')
+                 'mistake briefly and answer their request. For a general example, use a clearly hypothetical '
+                 'one rather than inventing a previous example. If they request a specific course example, '
+                 'use only available evidence or say what is missing.')
     return '\n\n'.join(parts)

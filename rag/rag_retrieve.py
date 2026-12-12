@@ -100,17 +100,27 @@ class RagRetriever:
         return hits
 
     def format_context(self, hits: List[RagHit]) -> str:
+        from rag.reviewed_tables import reviewed_table_note
         blocks = []
         used = 0
         for h in hits:
             # The index numbers PDF pages, which may include multiple Beamer
             # overlays for a single printed slide number.
             block = f"[{h.slide_id} | {h.source_pdf} | PDF page {h.slide_number} | {h.title} | score={h.score:.3f}]\n{h.text}"
-            if used + len(block) > self.max_context_chars:
+            separator = "\n\n---\n\n" if blocks else ""
+            if used + len(separator) + len(block) > self.max_context_chars:
                 break
-            blocks.append(block)
-            used += len(block) + 5
-        return "\n\n---\n\n".join(blocks)
+            blocks.append((block, h))
+            used += len(separator) + len(block)
+        enriched_blocks = []
+        for block, h in blocks:
+            note = reviewed_table_note(h.slide_id, h.source_pdf, h.text)
+            # Only use spare space after reserving every original hit.
+            if note and used + len(note) + 2 <= self.max_context_chars:
+                block += "\n\n" + note
+                used += len(note) + 2
+            enriched_blocks.append(block)
+        return "\n\n---\n\n".join(enriched_blocks)
 
     def build_prompt(self, query: str, context: str) -> str:
         # Compact instruction to keep latency low

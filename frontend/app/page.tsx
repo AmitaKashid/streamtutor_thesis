@@ -191,15 +191,15 @@ const STT_BACKENDS = [
 ];
 
 const QWEN3_SPEAKERS = [
-  { value: "Vivian", label: "Vivian — Warm, conversational" },
-  { value: "Serena", label: "Serena — Elegant, calm" },
-  { value: "Ryan", label: "Ryan" },
-  { value: "Aiden", label: "Aiden" },
+  { value: "Vivian", label: "Vivian — native Chinese" },
+  { value: "Serena", label: "Serena — native Chinese" },
+  { value: "Ryan", label: "Ryan — native English" },
+  { value: "Aiden", label: "Aiden — native English" },
   { value: "Ono_Anna", label: "Ono Anna" },
   { value: "Sohee", label: "Sohee" },
   { value: "Uncle_Fu", label: "Uncle Fu" },
   { value: "Dylan", label: "Dylan" },
-  { value: "Eric", label: "Eric — Expressive" },
+  { value: "Eric", label: "Eric" },
 ];
 
 const QWEN3_LANGUAGES = [
@@ -1151,6 +1151,9 @@ function ConfigPanel({
             onChange={(qwen3Language) => setConfig((c) => ({ ...c, qwen3Language }))}
             options={QWEN3_LANGUAGES}
           />
+          <p className="col-span-2 text-xs text-slate-600">
+            Every speaker supports the listed languages. Try different speakers to find the voice you prefer.
+          </p>
         </div>
       )}
     </section>

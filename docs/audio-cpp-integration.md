@@ -419,6 +419,14 @@ intended use before distribution or deployment.
 
 ## Natural delivery and speech rate
 
+For unbuffered Qwen CUDA, later phrases now use minimum punctuation thresholds
+of 75 characters for sentences and 95 for commas, while the first-phrase
+threshold is unchanged. The segmenter also avoids a punctuation-only break
+inside unclosed brackets, subject to its existing time/length limits.
+The listening probe can compare the old and new thresholds on fixed text;
+see `docs/focused-spoken-tutoring.md`. Actual prosody and gaps remain to be
+measured on the user's machine.
+
 The segmenter avoids ending a timed phrase immediately after common function
 words when another word can arrive within the existing hard character limit.
 Punctuation and complete words are preserved; this cannot guarantee natural

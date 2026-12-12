@@ -1106,6 +1106,7 @@ async def websocket_endpoint(websocket: WebSocket):
             print(f"  qwen3_language         : {args.qwen3_language}")
 
         payload = effective_config_payload(args)
+        print(f"  teaching_prompt_version: {payload.get('teaching_prompt_version', 'unknown')}")
         payload["stt_backend"] = args.stt_backend
 
         emit_from_thread({
