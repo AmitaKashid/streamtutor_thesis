@@ -49,10 +49,13 @@ class SlideAwareRetrieverTests(unittest.TestCase):
         self.manifest=self.path/'manifest.json'
         self.manifest.write_text(json.dumps({'schema':'slide-aware-rag-v1','embedding_model':'model',
             'embedding_revision':'test-revision','query_prefix':'query: ', 'records':2,
-            'documents':{'course.pdf':digest(self.pdf)}, 'corpus_sha256_normalized_newlines':digest(self.corpus),
+            'documents':{'course.pdf':digest(self.pdf)},
+            'corpus_sha256_normalized_newlines':hashlib.sha256(
+                self.corpus.read_text(encoding='utf-8').encode('utf-8')).hexdigest(),
             'index_sha256':digest(self.index)}),encoding='utf-8')
         self.config=self.path/'retrieval.yaml'
         self.config.write_text(yaml.safe_dump({'retrieval_mode':'hybrid','embedding_model':'model',
+            'device':'cpu',
             'kb_slides_path':str(self.slides),'pdf_dir':str(self.pdfs),'manifest_path':str(self.manifest),
             'slide_aware_corpus_path':str(self.corpus),'slide_aware_index_path':str(self.index)}),encoding='utf-8')
         self.fake=FakeEmbedder()
@@ -77,6 +80,12 @@ class SlideAwareRetrieverTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'source PDF changed'):
             RagRetriever(str(self.config))
         self.model.assert_not_called()
+
+    def test_windows_line_endings_do_not_change_corpus_hash(self):
+        normalized = self.corpus.read_text(encoding='utf-8')
+        self.corpus.write_bytes(normalized.replace('\n', '\r\n').encode('utf-8'))
+        retriever = RagRetriever(str(self.config))
+        self.assertEqual(len(retriever.rows), 2)
 
     def test_corrupted_index_and_corpus_are_rejected(self):
         self.index.write_bytes(b'corrupted')
