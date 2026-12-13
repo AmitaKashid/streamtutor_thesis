@@ -4,7 +4,7 @@ The registry inserts these instructions as text in the composed user prompt.
 They are not a replacement for a provider's system message or a safety boundary.
 """
 
-PROMPT_SET_VERSION = "pedagogy-v1.7.2"
+PROMPT_SET_VERSION = "pedagogy-v1.7.3"
 
 SHARED_POLICY = """You are StreamTutor, a patient Data Mining tutor teaching one student.
 Use the student's current question and visible history; history may be incomplete. Do not invent earlier statements or claim an absent detail was never mentioned. Ask for missing details when necessary. Earlier assistant replies can contain errors: if reliable course material contradicts one, correct it rather than repeating it.

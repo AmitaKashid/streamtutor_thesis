@@ -1,5 +1,6 @@
 """Exercise actual streaming pipeline in speech and written delivery modes."""
 import time
+import threading
 import unittest
 from test_speech_text_segments import run_pipeline, StreamingTTS
 
@@ -24,6 +25,44 @@ class DiagramPipelineTests(unittest.TestCase):
         events = run_pipeline('stream-input', None, enabled=False, pieces=list(ANSWER))
         answer = next(event['text'] for event in events if event['type']=='text_complete')
         self.assertEqual(answer, ANSWER)
+
+    def test_written_first_text_is_delivered_before_diagram_is_generated(self):
+        release = threading.Event()
+        first_text = threading.Event()
+        calls = []
+        outcomes = []
+        class PausedProvider:
+            def stream(self, _prompt):
+                calls.append(1)
+                yield 'A simple tree.'
+                if not release.wait(5):
+                    raise TimeoutError('test did not release the stream')
+                yield ANSWER[len('A simple tree.'):]
+        def capture(event, _playback):
+            if event.get('type') == 'llm_chunk' and event.get('text'):
+                first_text.set()
+        def run():
+            try:
+                outcomes.append(run_pipeline('stream-input', None, enabled=False,
+                                             llm=PausedProvider(), callback=capture))
+            except Exception as exc:
+                outcomes.append(exc)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(first_text.wait(3), 'first text was blocked by the unfinished diagram')
+            self.assertTrue(worker.is_alive(), 'the provider was expected to remain paused')
+            self.assertEqual(len(calls), 1)
+        finally:
+            release.set()
+            worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(outcomes), 1)
+        if isinstance(outcomes[0], Exception):
+            raise outcomes[0]
+        complete = next(event['text'] for event in outcomes[0] if event['type'] == 'text_complete')
+        self.assertEqual(complete, ANSWER)
+        self.assertEqual(len(calls), 1)
 
     def test_timing_provider_also_suppresses_diagram(self):
         class TimedProvider:
