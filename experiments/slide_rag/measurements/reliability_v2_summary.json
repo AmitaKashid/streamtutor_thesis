@@ -1,0 +1,65 @@
+{
+  "description": "Provisional assistant-authored exploratory set. Labels are incomplete and not independent human judgments. Latencies are warm CPU retrieval plus context packing on one Linux host, not Windows end-to-end response latency.",
+  "top_k": 3,
+  "baseline": {
+    "development": {
+      "positive_n": 12,
+      "complete_context_anchor_count": 9,
+      "comparison_n": 3,
+      "comparison_complete_count": 1,
+      "no_course_evidence_n": 8,
+      "no_course_evidence_with_context_count": 8,
+      "mean_first_anchor_reciprocal_rank": 0.875,
+      "warm_retrieval_context_ms_p50": 19.043,
+      "warm_retrieval_context_ms_p95": 25.134
+    },
+    "diagnostic": {
+      "positive_n": 8,
+      "complete_context_anchor_count": 8,
+      "comparison_n": 2,
+      "comparison_complete_count": 2,
+      "no_course_evidence_n": 6,
+      "no_course_evidence_with_context_count": 6,
+      "mean_first_anchor_reciprocal_rank": 0.9166666666666666,
+      "warm_retrieval_context_ms_p50": 19.712,
+      "warm_retrieval_context_ms_p95": 23.886
+    }
+  },
+  "candidate": {
+    "development": {
+      "positive_n": 12,
+      "complete_context_anchor_count": 11,
+      "comparison_n": 3,
+      "comparison_complete_count": 3,
+      "no_course_evidence_n": 8,
+      "no_course_evidence_with_context_count": 2,
+      "mean_first_anchor_reciprocal_rank": 0.875,
+      "warm_retrieval_context_ms_p50": 20.273,
+      "warm_retrieval_context_ms_p95": 34.422
+    },
+    "diagnostic": {
+      "positive_n": 8,
+      "complete_context_anchor_count": 8,
+      "comparison_n": 2,
+      "comparison_complete_count": 2,
+      "no_course_evidence_n": 6,
+      "no_course_evidence_with_context_count": 5,
+      "mean_first_anchor_reciprocal_rank": 0.9166666666666666,
+      "warm_retrieval_context_ms_p50": 16.733,
+      "warm_retrieval_context_ms_p95": 27.208
+    }
+  },
+  "previous_pilot_context_anchor_coverage": {
+    "clean": {
+      "baseline_retrieved": 49,
+      "candidate_supplied": 49,
+      "total": 56
+    },
+    "synthetic": {
+      "baseline_retrieved": 21,
+      "candidate_supplied": 21,
+      "total": 25
+    }
+  },
+  "caveat": "The diagnostic cases were selected during analysis and are not a blind holdout. No answer-quality, confidence calibration, naturalness, or production performance claims follow from these scores."
+}
