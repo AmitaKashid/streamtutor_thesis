@@ -1000,6 +1000,10 @@ def run_llm_tts_pipeline(
         llm_timer = Timer()
         llm_res = llm.generate(llm_prompt)
         answer = (llm_res.text or "").strip()
+        if tts_enabled:
+            from app.spoken_diagram_filter import SpokenDiagramFilter
+            diagram_filter = SpokenDiagramFilter()
+            answer = (diagram_filter.feed(answer) + diagram_filter.finish()).strip()
 
         # ---- LLM AS JUDGE (ASYNC) ----
         
@@ -1314,6 +1318,27 @@ def run_llm_tts_pipeline(
             print("[LLM] Generation reached a length limit; preserving the partial answer.", flush=True)
             emit({"type": "generation_truncated", "turn_id": evaluation_turn_id})
 
+    def without_spoken_diagrams(stream, *, timed=False):
+        if not tts_enabled:
+            yield from stream
+            return
+        from app.spoken_diagram_filter import SpokenDiagramFilter
+        diagram_filter = SpokenDiagramFilter()
+        last_meta = None
+        for item in stream:
+            piece, meta = item if timed else (item, None)
+            if timed:
+                last_meta = meta
+            clean = diagram_filter.feed(piece)
+            if clean:
+                yield (clean, meta) if timed else clean
+        if not playback.interrupted.is_set():
+            tail = diagram_filter.finish()
+            if tail:
+                yield (tail, last_meta) if timed else tail
+        if diagram_filter.removed:
+            print("[SPEECH] Suppressed a diagram in a spoken answer.", flush=True)
+
     def text_event_iter():
         nonlocal llm_first_text_t, llm_stream_done_t, chunks_count
         nonlocal first_chunk_sent_to_tts_t
@@ -1322,7 +1347,7 @@ def run_llm_tts_pipeline(
 
         # Prefer provider-side timing if available
         if hasattr(llm, "stream_with_timing"):
-            for piece, meta in preserve_truncated_stream(llm.stream_with_timing(llm_prompt)):
+            for piece, meta in without_spoken_diagrams(preserve_truncated_stream(llm.stream_with_timing(llm_prompt)), timed=True):
                 if llm_request_start_t is None:
                     llm_request_start_t = meta.get("request_start_s", perf_counter())
 
@@ -1401,7 +1426,7 @@ def run_llm_tts_pipeline(
             else:
                 stream = (llm.stream_with_cancel(llm_prompt, playback.interrupted)
                           if hasattr(llm, "stream_with_cancel") else llm.stream(llm_prompt))
-            for piece in preserve_truncated_stream(stream):
+            for piece in without_spoken_diagrams(preserve_truncated_stream(stream)):
                 if llm_first_text_t is None and piece.strip():
                     llm_first_text_t = perf_counter()
 
