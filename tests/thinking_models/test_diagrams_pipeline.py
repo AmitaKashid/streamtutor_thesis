@@ -7,6 +7,7 @@ from test_speech_text_segments import run_pipeline, StreamingTTS
 
 ANSWER = 'A simple tree.\n```mermaid\nflowchart TD\nA["Question"] --> B["Outcome"]\n```\nThe path reaches a leaf.'
 CHART = 'A small example.\n```tutor-chart\n{"type":"scatter","title":"Trend","x":"Hours","y":"Score","data":[[1,50],[2,60]]}\n```\nThe points rise.'
+TABLE = 'A confusion matrix.\n| Actual / Predicted | Positive | Negative |\n|---|---|---|\n| Positive | TP | FN |\n| Negative | FP | TN |'
 
 
 class DiagramPipelineTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class DiagramPipelineTests(unittest.TestCase):
         self.assertIn('The path reaches a leaf.', generated)
 
     def test_written_pipeline_retains_diagram_for_the_renderer(self):
-        for output in (ANSWER, CHART):
+        for output in (ANSWER, CHART, TABLE):
             events = run_pipeline('stream-input', None, enabled=False, pieces=list(output))
             answer = next(event['text'] for event in events if event['type']=='text_complete')
             self.assertEqual(answer, output)

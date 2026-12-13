@@ -21,6 +21,9 @@ class VisualSelectionPilotTests(unittest.TestCase):
         self.assertNotIn('```tutor-chart', old)
         self.assertEqual(pilot.visual_fences('Before\n```mermaid\n...\n```\n```tutor-chart\n{}\n```'),
                          ['mermaid', 'tutor-chart'])
+        cases = {case[0]: case for case in pilot.CASES}
+        self.assertIn('8=TP, 2=FN, 3=FP and 7=TN', cases['confusion_counts'][2])
+        self.assertIn('diagram, prose and follow-up', cases['tree_paths'][2])
 
     def test_pilot_records_both_conditions_and_refuses_to_overwrite(self):
         response = Mock()

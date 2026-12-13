@@ -209,6 +209,17 @@ export function parseTutorFlowchart(source: string): Diagram | null {
     outgoing.get(edge.from)!.push(edge.to);
   }
   if ([...outgoing.values()].some((targets) => targets.length > 3)) return null;
+  for (const [id, targets] of outgoing) {
+    if (targets.length < 2) continue;
+    const branches = edges.filter((edge) => edge.from === id);
+    const labels = branches.map((edge) => edge.label.trim().toLowerCase());
+    const nonempty = labels.filter(Boolean);
+    // Two branches with the same label cannot identify a unique path. If a
+    // question labels some branches, leaving the others blank is ambiguous.
+    if (new Set(nonempty).size !== nonempty.length) return null;
+    const node = nodes.get(id)!;
+    if ((node.shape === "decision" || node.label!.endsWith("?")) && nonempty.length && nonempty.length !== labels.length) return null;
+  }
   const roots = [...nodes.keys()].filter((id) => incoming.get(id) === 0);
   if (roots.length !== 1) return null;
   const queue = [...roots];
@@ -244,7 +255,8 @@ export function parseTutorFlowchart(source: string): Diagram | null {
   const positioned: DiagramNode[] = [];
   for (const [depth, row] of rows.entries()) for (const [column, id] of row.entries()) {
     const node = nodes.get(id)!;
-    positioned.push({ id, label: node.label!, shape: node.shape, level: depth,
+    const questionBranch = node.shape === "box" && node.label!.endsWith("?") && outgoing.get(id)!.length > 1;
+    positioned.push({ id, label: node.label!, shape: questionBranch ? "decision" : node.shape, level: depth,
       x: horizontal ? 120 + depth * 220 : (width - row.length * 220) / 2 + column * 220 + 110,
       y: horizontal ? 40 : 40 + depth * 132 });
   }
@@ -470,6 +482,136 @@ function UnavailableDiagram({ source, pending }: { source: string; pending: bool
   </div>;
 }
 
+type TableAlignment = "left" | "center" | "right";
+type TutorTable = { headers: string[]; alignments: TableAlignment[]; rows: string[][]; end: number; pending: boolean };
+
+// Inline code and balanced math may contain a vertical bar that is not a
+// column separator. Model output is never treated as HTML.
+function unescapeTablePipes(value: string): string {
+  let result = "";
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === "|" && isEscaped(value, i)) result = result.slice(0, -1);
+    result += value[i];
+  }
+  return result;
+}
+
+function splitTableRow(line: string): string[] | null {
+  let value = line.trim();
+  if (!value || !value.includes("|") || value.length > 4096) return null;
+  let hasPipe = false;
+  if (value.startsWith("|")) { value = value.slice(1); hasPipe = true; }
+  if (value.endsWith("|") && !isEscaped(value, value.length - 1)) { value = value.slice(0, -1); hasPipe = true; }
+  const cells: string[] = [];
+  let cell = "";
+  for (let i = 0; i < value.length;) {
+    let opening = "", closing = "";
+    if (!isEscaped(value, i) && value[i] === "`") { opening = closing = "`"; }
+    else if (!isEscaped(value, i) && value.startsWith("\\(", i)) { opening = "\\("; closing = "\\)"; }
+    else if (!isEscaped(value, i) && value.startsWith("\\[", i)) { opening = "\\["; closing = "\\]"; }
+    else if (!isEscaped(value, i) && value.startsWith("$$", i)) { opening = closing = "$$"; }
+    else if (!isEscaped(value, i) && value[i] === "$" && value[i + 1] && !/\s/.test(value[i + 1])) { opening = closing = "$"; }
+    if (opening) {
+      const end = opening === "`" ? value.indexOf("`", i + 1) : findClosing(value, closing, i + opening.length);
+      if (end > i + opening.length) {
+        cell += unescapeTablePipes(value.slice(i, end + closing.length));
+        i = end + closing.length;
+        continue;
+      }
+    }
+    if (value[i] === "|" && !isEscaped(value, i)) {
+      cells.push(cell.trim()); cell = ""; hasPipe = true; i++; continue;
+    }
+    if (value[i] === "|" && isEscaped(value, i)) cell = cell.slice(0, -1);
+    cell += value[i++];
+  }
+  cells.push(cell.trim());
+  return hasPipe ? cells : null;
+}
+
+function parseTutorTable(lines: string[], start: number, streaming: boolean): TutorTable | null {
+  const headers = splitTableRow(lines[start]);
+  if (!headers) return null;
+  const delimiter = start + 1 < lines.length ? splitTableRow(lines[start + 1]) : null;
+  if (!delimiter || headers.length < 2 || headers.length > 12 || headers.length !== delimiter.length ||
+      delimiter.some((part) => !/^:?-+:?$/.test(part)) || (streaming && start + 1 === lines.length - 1)) return null;
+  const alignments: TableAlignment[] = delimiter.map((part) =>
+    part.startsWith(":") && part.endsWith(":") ? "center" : part.endsWith(":") ? "right" : "left");
+  const rows: string[][] = [];
+  let end = start + 1;
+  let pending = false;
+  for (let i = start + 2; i < lines.length; i++) {
+    if (!lines[i].trim()) break;
+    const cells = splitTableRow(lines[i]);
+    if (!cells) break;
+    if (streaming && i === lines.length - 1) { pending = true; end = i; break; }
+    // Never discard extra cells: leave the original line available as text.
+    if (cells.length > headers.length) break;
+    while (cells.length < headers.length) cells.push("");
+    rows.push(cells);
+    end = i;
+  }
+  return { headers, alignments, rows, end, pending };
+}
+
+function confusionMatrixStatus(table: TutorTable): { recognized: boolean; inconsistent: boolean } {
+  const none = { recognized: false, inconsistent: false };
+  if (table.headers.length !== 3 || table.rows.length !== 2) return none;
+  const corner = table.headers[0];
+  const actual = /\b(?:actual|true|ground\s+truth)\b/i;
+  const predicted = /\bpredicted\b/i;
+  const actualAt = corner.search(actual), predictedAt = corner.search(predicted);
+  let actualInRows: boolean;
+  if (actualAt >= 0 && predictedAt >= 0) actualInRows = actualAt < predictedAt;
+  else if (actualAt >= 0 && table.headers.slice(1).every((h) => predicted.test(h))) actualInRows = true;
+  else if (predictedAt >= 0 && table.headers.slice(1).every((h) => actual.test(h))) actualInRows = false;
+  else if (table.rows.every((row) => actual.test(row[0])) && table.headers.slice(1).every((h) => predicted.test(h))) actualInRows = true;
+  else if (table.rows.every((row) => predicted.test(row[0])) && table.headers.slice(1).every((h) => actual.test(h))) actualInRows = false;
+  else return none;
+  const polarity = (text: string): "positive" | "negative" | null => {
+    const positive = /\b(?:positive|pos)\b/i.test(text), negative = /\b(?:negative|neg)\b/i.test(text);
+    return positive === negative ? null : positive ? "positive" : "negative";
+  };
+  const columns = table.headers.slice(1).map(polarity), rows = table.rows.map((row) => polarity(row[0]));
+  if (columns.includes(null) || rows.includes(null) || new Set(columns).size !== 2 || new Set(rows).size !== 2) return none;
+  let inconsistent = false;
+  for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+    const actualClass = actualInRows ? rows[i] : columns[j];
+    const predictedClass = actualInRows ? columns[j] : rows[i];
+    const expected = actualClass === "positive" ? (predictedClass === "positive" ? "TP" : "FN")
+      : (predictedClass === "positive" ? "FP" : "TN");
+    const cell = table.rows[i][j + 1];
+    const labels = (cell.match(/\b(?:TP|TN|FP|FN)\b/gi) || []).map((s) => s.toUpperCase());
+    for (const match of cell.matchAll(/\b(true|false)\s+(positive|negative)s?\b/gi)) {
+      labels.push(match[1][0].toUpperCase() + match[2][0].toUpperCase());
+    }
+    if (labels.some((label) => label !== expected)) inconsistent = true;
+  }
+  return { recognized: true, inconsistent };
+}
+
+function TutorTableView({ table }: { table: TutorTable }) {
+  const matrix = confusionMatrixStatus(table);
+  return <div className="my-4 max-w-full">
+    {matrix.inconsistent ? <p role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      Confusion-matrix labels may not match the stated axes. Check the positive and negative labels before using this table.
+    </p> : null}
+    <div className="w-fit max-w-full overflow-x-auto rounded-lg border border-slate-200" tabIndex={0} role="region" aria-label="Scrollable tutor answer table">
+      <table className="min-w-[320px] border-collapse text-sm leading-6">
+        <caption className="sr-only">Tutor answer table</caption>
+        <thead className="bg-blue-50 text-slate-900"><tr>{table.headers.map((value, i) =>
+          <th key={i} scope="col" className="border-b border-slate-200 px-4 py-2 font-semibold" style={{ textAlign: table.alignments[i] }}>{inline(value)}</th>)}</tr></thead>
+        <tbody className="bg-white text-slate-800">{table.rows.map((row, i) => <tr key={i} className="border-b border-slate-100 last:border-0">
+          {row.map((value, j) => matrix.recognized && j === 0
+            ? <th key={j} scope="row" className="px-4 py-2 font-medium" style={{ textAlign: table.alignments[j] }}>{inline(value)}</th>
+            : <td key={j} className="px-4 py-2 align-top" style={{ textAlign: table.alignments[j] }}>{inline(value)}</td>)}
+        </tr>)}
+        {table.pending ? <tr><td colSpan={table.headers.length} className="px-4 py-2 text-xs text-slate-500" role="status">Preparing table row…</td></tr> : null}</tbody>
+      </table>
+    </div>
+  </div>;
+}
+
 export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }: { text: string; allowDiagrams?: boolean; streaming?: boolean }) {
   const lines = text.split("\n");
   const blocks: ReactNode[] = [];
@@ -502,6 +644,21 @@ export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }
       } else {
         blocks.push(<pre key={start} className="overflow-x-auto whitespace-pre rounded bg-slate-100 p-2"><code>{content.join("\n")}</code></pre>);
       }
+      continue;
+    }
+
+    const table = parseTutorTable(lines, index, streaming);
+    if (table) {
+      blocks.push(<TutorTableView key={`table-${index}`} table={table} />);
+      index = table.end;
+      continue;
+    }
+    // Avoid flashing raw pipe syntax while a leading-pipe header and its
+    // delimiter row are still arriving. Earlier prose remains visible.
+    if (streaming && /^\s*\|/.test(line) && splitTableRow(line) &&
+        (index === lines.length - 1 || (index + 1 === lines.length - 1 && /^[\s|:\-]*$/.test(lines[index + 1])))) {
+      blocks.push(<div key={`table-pending-${index}`} role="status" className="my-3 text-xs text-slate-500">Preparing table…</div>);
+      if (index + 1 < lines.length) index++;
       continue;
     }
 

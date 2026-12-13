@@ -120,6 +120,84 @@ test('does not execute model-provided HTML or trusted TeX commands', () => {
   assert.match(html, /\$\\href\{javascript:alert\(1\)\}\{link\}\$/);
 });
 
+test('renders the reported confusion matrix as a labeled table with the correct cells', () => {
+  const text = [
+    'For a binary classifier:',
+    '| True Membership \\ Predicted | Class POS (Positive) | Class NEG (Negative) |',
+    '| :--- | :--- | :--- |',
+    '| **Class POS** | True Positives (TP) | False Negatives (FN) |',
+    '| **Class NEG** | False Positives (FP) | True Negatives (TN) |',
+    'Question: What is a false positive?',
+  ].join('\n');
+  const html = render(text);
+  assert.match(html, /<table[^>]*>/);
+  assert.match(html, /<caption[^>]*>Tutor answer table<\/caption>/);
+  assert.match(html, /<th[^>]*scope="col"[^>]*>True Membership/);
+  assert.match(html, /<th[^>]*scope="row"[^>]*><strong>Class POS<\/strong><\/th>/);
+  assert.match(html, /True Positives \(TP\).*False Negatives \(FN\)/);
+  assert.match(html, /False Positives \(FP\).*True Negatives \(TN\)/);
+  assert.match(html, /Question: What is a false positive/);
+  assert.match(html, /overflow-x-auto/);
+  assert.doesNotMatch(html, /Confusion-matrix labels may not match|:---|\| \*\*Class/);
+});
+
+test('honors table alignment and keeps pipes inside escaped text, code and math in their cell', () => {
+  const text = [
+    'Metric | Expression', ':--- | ---:', 'Conditional | $P(A|B)$',
+    'Escaped | A \\| B', 'Code | `x|y`',
+  ].join('\n');
+  const html = render(text);
+  assert.equal((html.match(/<th\b/g) || []).length, 2);
+  assert.equal((html.match(/<td\b/g) || []).length, 6);
+  assert.match(html, /text-align:right/);
+  assert.match(html, /class="katex"/);
+  assert.match(html, /A \| B/);
+  assert.match(html, /<code[^>]*>x\|y<\/code>/);
+  assert.doesNotMatch(html, /\\\|/);
+  assert.match(render('| A | B | C |\n| :--- | :---: | ---: |\n| a | b | c |'), /text-align:center/);
+});
+
+test('does not lose extra cells, convert ordinary prose or execute table HTML', () => {
+  const tooMany = render('| A | B |\n|---|---|\n| one | two | three |');
+  assert.match(tooMany, /<table/);
+  assert.match(tooMany, /\| one \| two \| three \|/);
+  assert.doesNotMatch(render('A | B\nAn ordinary line.'), /<table/);
+  assert.doesNotMatch(render('```text\n| A | B |\n|---|---|\n```'), /<table/);
+  const html = render('| A | B |\n|---|---|\n| <script>alert(1)</script> | safe |');
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+});
+
+test('streams complete table rows without flashing partial pipe syntax', () => {
+  const renderStreaming = (text) => renderToStaticMarkup(React.createElement(TutorMarkdown, { text, streaming: true }));
+  const header = renderStreaming('Intro\n| Actual | Predicted |');
+  assert.match(header, /Intro/);
+  assert.match(header, /Preparing table/);
+  assert.doesNotMatch(header, /\| Actual/);
+  const partial = renderStreaming('Intro\n| Actual | Predicted |\n|---|---|\n| Positive |');
+  assert.match(partial, /<table/);
+  assert.match(partial, /Preparing table row/);
+  assert.doesNotMatch(partial, /\| Positive/);
+  const complete = renderStreaming('Intro\n| Actual | Predicted |\n|---|---|\n| Positive | Positive |\n');
+  assert.match(complete, /<td[^>]*>Positive<\/td>/);
+  assert.doesNotMatch(complete, /Preparing table row/);
+});
+
+test('warns only when recognizable confusion-matrix labels contradict the stated axes', () => {
+  const matrix = (corner, col1, col2, row1, row2) => [
+    `| ${corner} | ${col1} | ${col2} |`, '| --- | --- | --- |', row1, row2,
+  ].join('\n');
+  const valid = matrix('Actual / Predicted', 'Positive', 'Negative', '| Positive | TP | FN |', '| Negative | FP | TN |');
+  const invalid = matrix('Actual / Predicted', 'Positive', 'Negative', '| Positive | TP | FP |', '| Negative | FN | TN |');
+  const reversed = matrix('Predicted / Actual', 'Negative', 'Positive', '| Negative | TN | FN |', '| Positive | FP | TP |');
+  const labeled = matrix('', 'Predicted Positive', 'Predicted Negative', '| Actual Positive | TP | FN |', '| Actual Negative | FP | TN |');
+  assert.doesNotMatch(render(valid), /Confusion-matrix labels may not match/);
+  assert.match(render(invalid), /role="alert"[^>]*>\s*Confusion-matrix labels may not match/);
+  assert.doesNotMatch(render(reversed), /Confusion-matrix labels may not match/);
+  assert.match(render(labeled), /<th[^>]*scope="row"[^>]*>Actual Positive<\/th>/);
+  assert.doesNotMatch(render('| Status | FP |\n|---|---|\n| Positive | TP |'), /Confusion-matrix labels may not match/);
+});
+
 test('renders a small written decision tree with accessible labels and branches', () => {
   const text = 'A simple example:\n```mermaid\nflowchart TD\nA{"Rain?"} -->|Yes| B["Take umbrella"]\nA -->|No| C["Leave umbrella"]\n```\nThe labels show the paths.';
   const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
@@ -129,6 +207,15 @@ test('renders a small written decision tree with accessible labels and branches'
   assert.match(html, /Diagram as text/);
   assert.match(html, /The labels show the paths/);
   assert.doesNotMatch(html, /```mermaid/);
+});
+
+test('uses decision shapes for question branches and rejects duplicate or partly missing branch labels', () => {
+  const parse = compiled.exports.parseTutorFlowchart;
+  const tree = 'flowchart TD\nA["Weather?"] -->|Sunny| B["Check wind"]\nA -->|Not Sunny| C["Outcome"]';
+  assert.equal(parse(tree).nodes.find((node) => node.id === 'A').shape, 'decision');
+  assert.equal(parse(tree.replace('|Not Sunny|', '|Sunny|')), null);
+  assert.equal(parse(tree.replace('|Not Sunny| ', '')), null);
+  assert.ok(parse('flowchart TD\nA["Start"] --> B["Path one"]\nA --> C["Path two"]'));
 });
 
 test('keeps short sequences at a compact intrinsic size', () => {

@@ -17,10 +17,15 @@ class DiagramPromptTests(unittest.TestCase):
             self.assertIn('Never invent real or slide data', written)
             self.assertIn('scatter plot for paired numeric relationships', written)
             self.assertIn('bar chart for category comparisons', written)
+            self.assertIn('compact Markdown table for a confusion matrix', written)
+            self.assertIn('briefly explain each displayed decision branch', written)
+            self.assertIn('label actual and predicted axes', written)
+            self.assertIn('regression-tree splits reduce numeric prediction error', written)
             self.assertIn('Distinguish priors, likelihoods, scores and posteriors', written)
             self.assertIn('Naive Bayes comparisons need class priors', written)
             self.assertIn('```tutor-chart', written)
             self.assertNotIn('```tutor-chart', spoken)
+            self.assertNotIn('compact Markdown table for a confusion matrix', spoken)
 
     def test_written_custom_teaching_instructions_cannot_disable_output_rules(self):
         prompt = compose_prompt(style='socratic', user_query='Explain a tree', output_mode='written',

@@ -36,7 +36,14 @@ BASELINE = (
 
 CASES = (
     ('tree', 'What is a decision tree? Explain with a small example.',
-     'If a tree is shown, check that each branch is labeled and agrees with the explanation.'),
+     'If a tree is shown, check every branch, the surrounding explanation and any follow-up question agree.'),
+    ('tree_paths', 'Show a hypothetical decision tree: if it rains, stay inside; otherwise play outside. Ask me to follow one path.',
+     'The diagram, prose and follow-up must use the same rain and no-rain outcomes.'),
+    ('confusion_intro', 'What is a confusion matrix?',
+     'Check that a readable table labels both axes and TP, FP, FN and TN correctly.'),
+    ('confusion_counts', 'Using a hypothetical dataset: actual positive cases include 8 predicted positive and 2 predicted negative; '
+     'actual negative cases include 3 predicted positive and 7 predicted negative. Show a confusion matrix.',
+     'Check the table keeps 8=TP, 2=FN, 3=FP and 7=TN, with the axis orientation shown.'),
     ('correlation', 'Explain Pearson correlation with a simple numerical example.',
      'A scatter plot may help. Check all plotted pairs and the stated relationship.'),
     ('negative_followup', 'Conversation: User: What is Pearson correlation? Assistant: It measures linear association.\n'
