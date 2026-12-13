@@ -118,12 +118,16 @@ def compose_prompt(
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     delivery = {
         "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting. Do not output diagrams, diagram code, or Mermaid blocks.",
-        "written": ("Use concise Markdown. Prefer a compact Markdown table for a confusion matrix or other useful grid; label rows and columns. "
-                    "For a separate visual, prefer at most ONE: a flowchart for steps or branching, a scatter plot for paired numeric relationships, or a bar chart for category comparisons. "
-                    "Honor explicit visual requests when feasible; omit if it adds little, values are missing, or the student asks for none. Explain it nearby; never replace the explanation. "
-                    "Plot only values stated in the answer or supplied by the student; mark made-up examples hypothetical. Never invent real or slide data. "
-                    "Distinguish priors, likelihoods, scores and posteriors; Naive Bayes comparisons need class priors.\n"
-                    "Flowchart: fenced mermaid TD, at most eight nodes, connected and acyclic; label decision branches, one arrow per line. No styles, links, HTML, subgraphs or chained arrows. Example:\n"
+        "written": ("Use concise Markdown. Prefer a compact Markdown table for a confusion matrix; label rows and columns. "
+                    "Use at most one useful visual: a decision tree, process flowchart, scatter plot for paired numeric relationships, or bar chart for category comparisons. "
+                    "Honor requests for no visual; omit if it adds little or values are missing. Explain it nearby; never replace the explanation. "
+                    "Never invent real or slide data; mark made-up examples hypothetical. Distinguish priors, likelihoods, scores and posteriors; Naive Bayes comparisons need class priors.\n"
+                    "For an illustrative decision tree, use fenced tutor-tree JSON, not Mermaid. The app builds it from the rows using information gain. "
+                    "Use 4-12 hypothetical individual rows, 1-3 categorical features, at most 3 values per feature, and class last. "
+                    "Use meaningful feature names, not slide codes; never call invented rows course data. Align the explanation with the rows; do not copy this syntax example:\n"
+                    "```tutor-tree\n{\"origin\":\"hypothetical\",\"title\":\"Weekend plan\",\"features\":[\"Rain\",\"Wind\"],\"target\":\"Plan\",\"rows\":[[\"Yes\",\"Weak\",\"Stay\"],[\"Yes\",\"Strong\",\"Stay\"],[\"No\",\"Weak\",\"Go\"],[\"No\",\"Strong\",\"Stay\"]]}\n```\n"
+                    "For process flowcharts use fenced mermaid TD, at most eight nodes, connected and acyclic; label decision branches, one arrow per line. "
+                    "Use the same example in the explanation and follow-up. No styles, links, HTML, subgraphs or chained arrows. Replace all placeholder labels in this syntax example:\n"
                     "```mermaid\nflowchart TD\nA{\"Question?\"} -->|Yes| B[\"Outcome one\"]\nA -->|No| C[\"Outcome two\"]\n```\n"
                     "Charts: fenced tutor-chart JSON only. Axis labels: at most 24 characters. Scatter: 2 to 10 numeric pairs. Example:\n"
                     "```tutor-chart\n{\"type\":\"scatter\",\"title\":\"Study and score\",\"x\":\"Hours\",\"y\":\"Score\",\"data\":[[1,50],[2,60],[3,70]]}\n```\n"

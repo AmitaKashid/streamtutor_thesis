@@ -167,7 +167,7 @@ type DiagramEdge = { from: string; to: string; label: string };
 type Diagram = { nodes: DiagramNode[]; edges: DiagramEdge[]; width: number; height: number; layout: "horizontal" | "vertical" };
 const MAX_DIAGRAM_CHARS = 4096;
 
-export function parseTutorFlowchart(source: string): Diagram | null {
+function buildTutorFlowchart(source: string): Diagram | null {
   if (!source || source.length > MAX_DIAGRAM_CHARS) return null;
   const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length < 2 || lines.length > 30 || !/^(?:flowchart|graph)\s+(?:TD|TB)\s*;?$/i.test(lines[0])) return null;
@@ -265,6 +265,42 @@ export function parseTutorFlowchart(source: string): Diagram | null {
     layout: horizontal ? "horizontal" : "vertical" };
 }
 
+type DiagramIssue = "repeated-question" | "template-placeholders" | "unverified-tree" | "coded-branch";
+
+function flowchartQualityIssue(diagram: Diagram, answer = ""): DiagramIssue | null {
+  const normalize = (label: string) => label.normalize("NFKC").trim().toLowerCase()
+    .replace(/[?!.,:;…]+$/u, "").trim().replace(/\s+/g, " ");
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const outgoing = new Map(diagram.nodes.map((node) => [node.id, 0]));
+  for (const edge of diagram.edges) outgoing.set(edge.from, outgoing.get(edge.from)! + 1);
+  for (const edge of diagram.edges) {
+    const from = byId.get(edge.from)!, to = byId.get(edge.to)!;
+    const fromLabel = normalize(from.label);
+    // A question with one unlabeled edge to an identical terminal outcome
+    // adds no visible decision. Do not silently rewrite what the model said.
+    if (outgoing.get(from.id) === 1 && outgoing.get(to.id) === 0 && !edge.label &&
+        /\?\s*$/.test(from.label) && fromLabel && fromLabel === normalize(to.label)) return "repeated-question";
+  }
+  const labels = new Set(diagram.nodes.map((node) => normalize(node.label)));
+  if (diagram.nodes.length === 3 && diagram.edges.length === 2 &&
+      ["question", "outcome one", "outcome two"].every((label) => labels.has(label))) return "template-placeholders";
+  const branches = [...outgoing.values()].some((count) => count > 1);
+  // A code such as I30 cannot establish what an attribute means, nor which
+  // values or outcomes it has. The browser has no verified source table here.
+  if (branches && diagram.nodes.some((node) => /\b[A-Za-z]{1,2}\d{1,4}\b/.test(node.label))) return "coded-branch";
+  // Free-form Mermaid does not carry the data needed to check a learned tree.
+  // Keep ordinary process flowcharts; require the computed example format for
+  // decision-tree answers. This is a conservative presentation check, not a
+  // general-purpose factuality verifier.
+  if (branches && /\btrees?\b/i.test(answer)) return "unverified-tree";
+  return null;
+}
+
+export function parseTutorFlowchart(source: string): Diagram | null {
+  const diagram = buildTutorFlowchart(source);
+  return diagram && !flowchartQualityIssue(diagram) ? diagram : null;
+}
+
 type ScatterChart = { type: "scatter"; title: string; x: string; y: string; data: [number, number][] };
 type BarChart = { type: "bar"; title: string; x: string; y: string; data: [string, number][] };
 type TutorChart = ScatterChart | BarChart;
@@ -297,6 +333,83 @@ export function parseTutorChart(source: string): TutorChart | null {
   return null;
 }
 
+type TreeCount = { label: string; count: number };
+type TreeNode = { size: number; counts: TreeCount[]; prediction: string | null;
+  feature: string | null; children: { value: string; node: TreeNode }[] };
+type TutorTree = { title: string; features: string[]; target: string; rows: string[][]; root: TreeNode };
+
+// Compute the graph from the shown rows: the model supplies no splits, counts
+// or predicted classes. Only small categorical toy data are supported. This
+// checks arithmetic and paths, not whether the data or prose are true.
+export function parseTutorTree(source: string): TutorTree | null {
+  if (!source || source.length > MAX_DIAGRAM_CHARS) return null;
+  let raw: unknown;
+  try { raw = JSON.parse(source); } catch { return null; }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const label = (v: unknown, limit: number): v is string => typeof v === "string" &&
+    v.trim().length > 0 && v.trim().length <= limit && !/[\u0000-\u001f\u007f]/.test(v);
+  const key = (v: string) => v.normalize("NFKC").trim().toLocaleLowerCase("en-US");
+  if (value.origin !== "hypothetical" || !label(value.title, 60) || !label(value.target, 24) ||
+      !Array.isArray(value.features) || value.features.length < 1 || value.features.length > 3 ||
+      !value.features.every((feature) => label(feature, 24) && !/\b[A-Za-z]{1,2}\d{1,4}\b/.test(feature))) return null;
+  const features = (value.features as string[]).map((x) => x.trim());
+  if (new Set(features.map(key)).size !== features.length || features.some((f) => key(f) === key(value.target as string))) return null;
+  if (!Array.isArray(value.rows) || value.rows.length < 4 || value.rows.length > 12 ||
+      !value.rows.every((row) => Array.isArray(row) && row.length === features.length + 1 &&
+        row.every((cell, index) => label(cell, index === features.length ? 24 : 18)))) return null;
+  const rows = (value.rows as string[][]).map((row) => row.map((cell) => cell.trim()));
+  for (let column = 0; column <= features.length; column++) {
+    if (new Set(rows.map((row) => key(row[column]))).size > (column === features.length ? 4 : 3)) return null;
+  }
+  const counts = (indices: number[]): TreeCount[] => {
+    const groups = new Map<string, TreeCount>();
+    for (const index of indices) {
+      const label = rows[index][features.length], k = key(label);
+      if (!groups.has(k)) groups.set(k, { label, count: 0 });
+      groups.get(k)!.count++;
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count);
+  };
+  const entropy = (groups: TreeCount[], total: number) => groups.reduce((sum, item) => {
+    const p = item.count / total;
+    return sum - p * Math.log2(p);
+  }, 0);
+  let nodeCount = 0;
+  const build = (indices: number[], remaining: number[], depth: number): TreeNode => {
+    nodeCount++;
+    const outcomes = counts(indices);
+    const prediction = outcomes.length === 1 || outcomes[0].count > outcomes[1].count ? outcomes[0].label : null;
+    const node: TreeNode = { size: indices.length, counts: outcomes, prediction, feature: null, children: [] };
+    if (outcomes.length < 2 || !remaining.length || depth >= 3) return node;
+    const initial = entropy(outcomes, indices.length);
+    let bestGain = 1e-10, chosen = -1;
+    let bestGroups: { value: string; indices: number[] }[] = [];
+    for (const column of remaining) {
+      const groups = new Map<string, { value: string; indices: number[] }>();
+      for (const i of indices) {
+        const k = key(rows[i][column]);
+        if (!groups.has(k)) groups.set(k, { value: rows[i][column], indices: [] });
+        groups.get(k)!.indices.push(i);
+      }
+      if (groups.size < 2) continue;
+      const parts = [...groups.values()];
+      const gain = initial - parts.reduce((sum, part) => sum +
+        part.indices.length / indices.length * entropy(counts(part.indices), part.indices.length), 0);
+      // Strictly greater means ties use the input feature order deterministically.
+      if (gain > bestGain + 1e-10) { bestGain = gain; chosen = column; bestGroups = parts; }
+    }
+    if (chosen < 0) return node;
+    node.feature = features[chosen];
+    node.children = bestGroups.map((part) => ({ value: part.value,
+      node: build(part.indices, remaining.filter((column) => column !== chosen), depth + 1) }));
+    return node;
+  };
+  const root = build(rows.map((_, i) => i), features.map((_, i) => i), 0);
+  if (!root.feature || nodeCount > 7) return null;
+  return { title: value.title.trim(), features, target: value.target.trim(), rows, root };
+}
+
 // A delivery acknowledgement must not claim a hidden, invalid, or incomplete
 // diagram was presented. Ordinary code blocks are outside this check.
 export function diagramsPresented(text: string, allowDiagrams: boolean): boolean {
@@ -312,9 +425,11 @@ export function diagramsPresented(text: string, allowDiagrams: boolean): boolean
       if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
       content.push(lines[index]);
     }
-    if ((language === "mermaid" || language === "tutor-chart") &&
+    if ((language === "mermaid" || language === "tutor-chart" || language === "tutor-tree") &&
         (!allowDiagrams || index >= lines.length ||
-         !(language === "mermaid" ? parseTutorFlowchart(content.join("\n")) : parseTutorChart(content.join("\n"))))) return false;
+         !(language === "mermaid" ? (() => { const graph = buildTutorFlowchart(content.join("\n"));
+           return graph && !flowchartQualityIssue(graph, text); })()
+           : language === "tutor-tree" ? parseTutorTree(content.join("\n")) : parseTutorChart(content.join("\n"))))) return false;
   }
   return true;
 }
@@ -332,6 +447,122 @@ function diagramLines(label: string): string[] {
   return result;
 }
 
+// Text alternatives describe complete paths using the same nodes and edges;
+// they do not infer conditions or alter the model-provided diagram.
+function diagramPaths(diagram: Diagram): string[] | null {
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const targets = new Set(diagram.edges.map((edge) => edge.to));
+  const root = diagram.nodes.find((node) => !targets.has(node.id));
+  if (!root) return null;
+  const paths: string[] = [];
+  let overflow = false;
+  const visit = (id: string, text: string) => {
+    if (overflow) return;
+    const edges = diagram.edges.filter((edge) => edge.from === id);
+    if (!edges.length) {
+      if (paths.length === 12) overflow = true;
+      else paths.push(text);
+      return;
+    }
+    for (const edge of edges) {
+      const step = edge.label ? ` — ${edge.label} → ` : " → ";
+      visit(edge.to, text + step + byId.get(edge.to)!.label);
+    }
+  };
+  visit(root.id, root.label);
+  return overflow ? null : paths;
+}
+
+type PositionedTreeNode = { node: TreeNode; x: number; y: number; id: string };
+type PositionedTreeEdge = { from: PositionedTreeNode; to: PositionedTreeNode; label: string };
+
+function treeLayout(root: TreeNode) {
+  const width = (node: TreeNode): number => Math.max(132, node.children.reduce((sum, child) => sum + width(child.node), 0)
+    + Math.max(0, node.children.length - 1) * 14);
+  const nodes: PositionedTreeNode[] = [], edges: PositionedTreeEdge[] = [];
+  const visit = (node: TreeNode, left: number, depth: number, id: string): PositionedTreeNode => {
+    const nodeWidth = width(node);
+    const item = { node, x: left + nodeWidth / 2, y: 38 + depth * 110, id };
+    nodes.push(item);
+    let childLeft = left + (nodeWidth - (node.children.reduce((sum, child) => sum + width(child.node), 0)
+      + Math.max(0, node.children.length - 1) * 14)) / 2;
+    node.children.forEach((child, index) => {
+      const next = visit(child.node, childLeft, depth + 1, `${id}-${index}`);
+      edges.push({ from: item, to: next, label: child.value });
+      childLeft += width(child.node) + 14;
+    });
+    return item;
+  };
+  visit(root, 12, 0, "root");
+  return { nodes, edges, width: width(root) + 24, height: Math.max(...nodes.map((node) => node.y)) + 40 };
+}
+
+function treeLabelLines(label: string): string[] {
+  const lines: string[] = [];
+  for (const word of label.split(/\s+/)) for (const part of word.match(/.{1,16}/gu) || []) {
+    const last = lines.length - 1;
+    if (last >= 0 && lines[last].length + 1 + part.length <= 16) lines[last] += ` ${part}`;
+    else lines.push(part);
+  }
+  return lines;
+}
+
+function TutorTreeGraphic({ tree }: { tree: TutorTree }) {
+  const id = useId().replace(/[^A-Za-z0-9_-]/g, "");
+  const layout = treeLayout(tree.root);
+  const paths: string[] = [];
+  const describe = (node: TreeNode, steps: string[]) => {
+    if (!node.children.length) {
+      const result = node.prediction === null ? "tied classes; no prediction" : `predict ${node.prediction}`;
+      paths.push(`${steps.join("; ")} → ${result} (${node.counts.map((c) => `${c.count} ${c.label}`).join(", ")})`);
+    } else for (const child of node.children) describe(child.node, [...steps, `${node.feature} = ${child.value}`]);
+  };
+  describe(tree.root, []);
+  return <figure className="my-4 w-fit max-w-full rounded-2xl border border-slate-200 bg-slate-50/70 p-4 shadow-sm">
+    <figcaption className="mb-3">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">Illustrative decision tree</div>
+      <div className="mt-1 text-sm font-semibold text-slate-900">{tree.title}</div>
+      <div className="mt-1 text-xs text-slate-600">Built from {tree.rows.length} hypothetical examples · predict {tree.target}</div>
+    </figcaption>
+    <div className="max-w-full overflow-x-auto" tabIndex={0} aria-label="Decision tree; scroll if needed">
+      <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${layout.width} ${layout.height}`}
+        width={layout.width} height={layout.height} style={{ display: "block", maxWidth: "100%", height: "auto", marginInline: "auto", minWidth: Math.min(430, layout.width) }}>
+        <title id={`${id}-title`}>{tree.title}</title><desc id={`${id}-desc`}>{paths.join(". ")}</desc>
+        <defs><marker id={`${id}-arrow`} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#94a3b8" /></marker></defs>
+        {layout.edges.map((edge, index) => {
+          const y1 = edge.from.y + 32, y2 = edge.to.y - 35, mid = (y1 + y2) / 2, x = (edge.from.x + edge.to.x) / 2;
+          const chipWidth = Math.min(130, Math.max(28, edge.label.length * 6.2 + 12));
+          return <g key={index}><path d={`M ${edge.from.x} ${y1} C ${edge.from.x} ${mid}, ${edge.to.x} ${mid}, ${edge.to.x} ${y2}`}
+            fill="none" stroke="#94a3b8" strokeWidth="1.5" markerEnd={`url(#${id}-arrow)`} />
+            <rect x={x-chipWidth/2} y={mid-10} width={chipWidth} height="20" rx="10" fill="#fff" stroke="#e2e8f0" />
+            <text x={x} y={mid+4} textAnchor="middle" fontSize="11" fill="#334155">{edge.label}</text></g>;
+        })}
+        {layout.nodes.map(({ node, x, y, id: nodeId }) => {
+          const split = !!node.feature;
+          const headline = split ? node.feature! : node.prediction ?? "No prediction";
+          const lines = treeLabelLines(headline);
+          const detail = node.counts.map((c) => `${c.count} ${c.label}`).join(", ");
+          const badge = split ? `SPLIT · ${node.size} cases` : node.prediction === null ? "MIXED" : `PREDICT · ${node.counts[0].count}/${node.size}`;
+          return <g key={nodeId}><title>{`${split ? `Split: ${headline}` : `Prediction: ${headline}`}. ${detail}.`}</title>
+            <rect x={x-64} y={y-31} width="128" height="62" rx="12" fill={split ? "#eff6ff" : "#f0fdfa"} stroke={split ? "#93c5fd" : "#5eead4"} strokeWidth="1.2" />
+            <text x={x} y={y-13} textAnchor="middle" fontSize="9" fontWeight="600" fill={split ? "#1d4ed8" : "#0f766e"}>{badge}</text>
+            <text x={x} y={y + 6 - (lines.length-1)*6} textAnchor="middle" fontSize="12" fontWeight="500" fill="#0f172a">
+              {lines.map((line, index) => <tspan key={index} x={x} dy={index ? 12 : 0}>{line}</tspan>)}
+            </text></g>;
+        })}
+      </svg>
+    </div>
+    <p className="mt-3 text-xs leading-5 text-slate-600">The numbers show how many example rows reach each prediction. These model-generated examples are not verified course data.</p>
+    <details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-medium text-slate-700">View paths and example data</summary>
+      <ul className="mt-2 list-disc space-y-1 pl-5">{paths.map((path, index) => <li key={index}>{path}</li>)}</ul>
+      <div className="mt-3 max-w-full overflow-x-auto"><table className="border-collapse text-left"><thead><tr>{[...tree.features, tree.target].map((heading) =>
+        <th key={heading} scope="col" className="border-b border-slate-300 px-2 py-1 font-semibold">{heading}</th>)}</tr></thead>
+        <tbody>{tree.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j} className="border-b border-slate-200 px-2 py-1">{cell}</td>)}</tr>)}</tbody></table></div>
+      <p className="mt-2">Categorical splits maximize information gain on these rows; tied splits use feature order. A leaf with tied leading classes has no prediction. This is a toy training example, not a guarantee about new cases.</p>
+    </details>
+  </figure>;
+}
+
 function TutorDiagram({ diagram }: { diagram: Diagram }) {
   const id = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
@@ -339,6 +570,9 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
     const from = byId.get(edge.from)!.label, to = byId.get(edge.to)!.label;
     return `${from}${edge.label ? `, ${edge.label},` : ""} leads to ${to}.`;
   });
+  const paths = diagramPaths(diagram) || description;
+  const outgoing = new Set(diagram.edges.map((edge) => edge.from));
+  const hasDecision = diagram.nodes.some((node) => node.shape === "decision" && diagramLines(node.label).length <= 2);
   return <figure className="my-4 w-fit max-w-full rounded-xl border border-blue-100 bg-blue-50/40 p-3">
     <div className="overflow-x-auto" tabIndex={0} aria-label="Scrollable diagram">
       <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${diagram.width} ${diagram.height}`}
@@ -363,9 +597,12 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
         {diagram.nodes.map((node) => {
           const lines = diagramLines(node.label);
           const lineHeight = lines.length > 4 ? 11 : 14;
+          const decision = node.shape === "decision" && lines.length <= 2;
+          const endpoint = !outgoing.has(node.id) && !decision;
           return <g key={node.id}>
-            {node.shape === "decision" && lines.length <= 2 ? <path d={`M ${node.x} ${node.y-34} L ${node.x+94} ${node.y} L ${node.x} ${node.y+34} L ${node.x-94} ${node.y} Z`} fill="#eff6ff" stroke="#2563eb" strokeWidth="1.5" />
-              : <rect x={node.x-86} y={node.y-34} width="172" height="68" rx={node.shape === "round" ? "30" : "12"} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />}
+            <title>{`${decision ? "Decision" : endpoint ? "End point" : "Step"}: ${node.label}`}</title>
+            {decision ? <path d={`M ${node.x} ${node.y-34} L ${node.x+94} ${node.y} L ${node.x} ${node.y+34} L ${node.x-94} ${node.y} Z`} fill="#eff6ff" stroke="#2563eb" strokeWidth="1.5" />
+              : <rect x={node.x-86} y={node.y-34} width="172" height="68" rx={node.shape === "round" ? "30" : "12"} fill={endpoint ? "#f0fdfa" : "#fff"} stroke={endpoint ? "#0f766e" : "#64748b"} strokeWidth="1.5" />}
             <text x={node.x} y={node.y - (lines.length - 1) * lineHeight / 2 + 4} textAnchor="middle" fontSize={lines.length > 4 ? 10 : 12} fill="#0f172a">
               {lines.map((line, index) => <tspan key={index} x={node.x} dy={index ? lineHeight : 0}>{line}</tspan>)}
             </text>
@@ -373,9 +610,10 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
         })}
       </svg>
     </div>
-    <figcaption className="mt-2 text-xs font-medium text-slate-600">Explanation diagram</figcaption>
+    <figcaption className="mt-2 text-xs font-medium text-slate-600">Explanation diagram · model-generated illustration</figcaption>
+    {hasDecision ? <p className="mt-1 text-xs text-slate-600">Diamonds mark decisions; tinted boxes mark end points.</p> : null}
     <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer">Diagram as text</summary>
-      <ul className="mt-2 list-disc pl-5">{description.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      <ul className="mt-2 list-disc pl-5">{paths.map((item, index) => <li key={index}>{item}</li>)}</ul>
     </details>
   </figure>;
 }
@@ -472,10 +710,14 @@ function TutorChartGraphic({ chart }: { chart: TutorChart }) {
   </figure>;
 }
 
-function UnavailableDiagram({ source, pending }: { source: string; pending: boolean }) {
+function UnavailableDiagram({ source, pending, issue }: { source: string; pending: boolean; issue?: DiagramIssue | null }) {
   if (pending) return <div role="status" className="my-3 text-xs text-slate-500">Preparing diagram…</div>;
   return <div className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-    <p>Diagram could not be displayed.</p>
+    <p>{issue === "repeated-question" ? "Diagram omitted: a question repeats its only outcome."
+      : issue === "template-placeholders" ? "Diagram omitted: its labels are only template placeholders."
+      : issue === "coded-branch" ? "Diagram omitted: the dataset codes and their branches could not be verified against a source."
+      : issue === "unverified-tree" ? "Tree omitted: its branches could not be checked against example data. Ask for a small hypothetical tree built from rows."
+      : "Diagram could not be displayed."}</p>
     <details className="mt-2"><summary className="cursor-pointer">Show diagram source</summary>
       <pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{source.slice(0, MAX_DIAGRAM_CHARS)}</pre>
     </details>
@@ -630,16 +872,19 @@ export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }
       }
       const language = line.slice(line.indexOf(fence[1]) + fence[1].length).trim().toLowerCase();
       const languageToken = language.split(/\s+/, 1)[0];
-      const languages = ["mermaid", "tutor-chart"];
+      const languages = ["mermaid", "tutor-chart", "tutor-tree"];
       const isDiagram = languages.includes(languageToken) || (streaming && languageToken.length > 0 && languages.some((name) => name.startsWith(languageToken)));
       if (isDiagram) {
         if (allowDiagrams) {
           const diagramSource = content.join("\n");
           const complete = index < lines.length;
-          const diagram = complete && languageToken === "mermaid" ? parseTutorFlowchart(diagramSource) : null;
+          const rawDiagram = complete && languageToken === "mermaid" ? buildTutorFlowchart(diagramSource) : null;
+          const issue = rawDiagram ? flowchartQualityIssue(rawDiagram, text) : null;
+          const diagram = issue ? null : rawDiagram;
           const chart = complete && languageToken === "tutor-chart" ? parseTutorChart(diagramSource) : null;
-          blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} /> : chart ? <TutorChartGraphic key={start} chart={chart} />
-            : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} />);
+          const tree = complete && languageToken === "tutor-tree" ? parseTutorTree(diagramSource) : null;
+          blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} /> : tree ? <TutorTreeGraphic key={start} tree={tree} /> : chart ? <TutorChartGraphic key={start} chart={chart} />
+            : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} issue={issue} />);
         }
       } else {
         blocks.push(<pre key={start} className="overflow-x-auto whitespace-pre rounded bg-slate-100 p-2"><code>{content.join("\n")}</code></pre>);
