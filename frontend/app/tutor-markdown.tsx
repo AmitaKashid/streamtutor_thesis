@@ -164,7 +164,7 @@ function inline(text: string, depth = 0): ReactNode[] {
 // parsed into bounded records and rendered by React, never inserted as HTML.
 type DiagramNode = { id: string; label: string; shape: "box" | "decision" | "round"; level: number; x: number; y: number };
 type DiagramEdge = { from: string; to: string; label: string };
-type Diagram = { nodes: DiagramNode[]; edges: DiagramEdge[]; width: number; height: number };
+type Diagram = { nodes: DiagramNode[]; edges: DiagramEdge[]; width: number; height: number; layout: "horizontal" | "vertical" };
 const MAX_DIAGRAM_CHARS = 4096;
 
 export function parseTutorFlowchart(source: string): Diagram | null {
@@ -236,14 +236,21 @@ export function parseTutorFlowchart(source: string): Diagram | null {
     if ((sourceRow.indexOf(a.from) - sourceRow.indexOf(b.from)) * (targetRow.indexOf(a.to) - targetRow.indexOf(b.to)) < 0) return null;
   }
   const columns = Math.max(...rows.map((row) => row.length));
-  const width = Math.max(220, columns * 220 + 20);
+  // An unlabeled short chain is easier to scan from left to right. Branches,
+  // labeled edges and longer sequences retain the tree layout.
+  const horizontal = rows.length <= 3 && rows.every((row) => row.length === 1) &&
+    edges.every((edge) => !edge.label);
+  const width = horizontal ? rows.length * 220 + 20 : Math.max(220, columns * 220 + 20);
   const positioned: DiagramNode[] = [];
   for (const [depth, row] of rows.entries()) for (const [column, id] of row.entries()) {
     const node = nodes.get(id)!;
     positioned.push({ id, label: node.label!, shape: node.shape, level: depth,
-      x: (width - row.length * 220) / 2 + column * 220 + 110, y: 44 + depth * 150 });
+      x: horizontal ? 120 + depth * 220 : (width - row.length * 220) / 2 + column * 220 + 110,
+      y: horizontal ? 40 : 40 + depth * 132 });
   }
-  return { nodes: positioned, edges, width, height: 100 + (rows.length - 1) * 150 };
+  return { nodes: positioned, edges, width,
+    height: horizontal ? 80 : 80 + (rows.length - 1) * 132,
+    layout: horizontal ? "horizontal" : "vertical" };
 }
 
 // A delivery acknowledgement must not claim a hidden, invalid, or incomplete
@@ -286,30 +293,35 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
     const from = byId.get(edge.from)!.label, to = byId.get(edge.to)!.label;
     return `${from}${edge.label ? `, ${edge.label},` : ""} leads to ${to}.`;
   });
-  return <figure className="my-4 rounded-2xl border border-blue-100 bg-blue-50/40 p-3">
+  return <figure className="my-4 w-fit max-w-full rounded-xl border border-blue-100 bg-blue-50/40 p-3">
     <div className="overflow-x-auto" tabIndex={0} aria-label="Scrollable diagram">
       <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${diagram.width} ${diagram.height}`}
-        style={{ width: "100%", minWidth: `${Math.min(diagram.width, 760)}px`, height: "auto" }}>
+        width={diagram.width} height={diagram.height} style={{ display: "block", maxWidth: "none", marginInline: "auto" }}>
         <title id={`${id}-title`}>Explanation diagram</title>
         <desc id={`${id}-desc`}>{description.join(" ")}</desc>
         <defs><marker id={`${id}-arrow`} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L8,4 L0,8 Z" fill="#64748b" /></marker></defs>
         {diagram.edges.map((edge, index) => {
           const from = byId.get(edge.from)!, to = byId.get(edge.to)!;
-          const y1 = from.y + 38, y2 = to.y - 42, mid = (y1 + y2) / 2;
+          const y1 = from.y + 34, y2 = to.y - 38, mid = (y1 + y2) / 2;
           const x = (from.x + to.x) / 2;
+          const radius = (node: DiagramNode) => node.shape === "decision" && diagramLines(node.label).length <= 2 ? 94 : 86;
+          const path = diagram.layout === "horizontal"
+            ? `M ${from.x + radius(from)} ${from.y} L ${to.x - radius(to) - 4} ${to.y}`
+            : `M ${from.x} ${y1} C ${from.x} ${mid}, ${to.x} ${mid}, ${to.x} ${y2}`;
           return <g key={`edge-${index}`}>
-            <path d={`M ${from.x} ${y1} C ${from.x} ${mid}, ${to.x} ${mid}, ${to.x} ${y2}`} fill="none" stroke="#64748b" strokeWidth="1.7" markerEnd={`url(#${id}-arrow)`} />
+            <path d={path} fill="none" stroke="#64748b" strokeWidth="1.7" markerEnd={`url(#${id}-arrow)`} />
             {edge.label ? <g><rect x={x - Math.min(edge.label.length * 3.6 + 7, 114)} y={mid - 11} width={Math.min(edge.label.length * 7.2 + 14, 228)} height="22" rx="8" fill="#f8fbff" />
               <text x={x} y={mid + 4} textAnchor="middle" fontSize="12" fill="#334155">{edge.label}</text></g> : null}
           </g>;
         })}
         {diagram.nodes.map((node) => {
           const lines = diagramLines(node.label);
+          const lineHeight = lines.length > 4 ? 11 : 14;
           return <g key={node.id}>
-            {node.shape === "decision" && lines.length <= 2 ? <path d={`M ${node.x} ${node.y-38} L ${node.x+94} ${node.y} L ${node.x} ${node.y+38} L ${node.x-94} ${node.y} Z`} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />
-              : <rect x={node.x-86} y={node.y-38} width="172" height="76" rx={node.shape === "round" ? "30" : "12"} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />}
-            <text x={node.x} y={node.y - (lines.length - 1) * 7 + 4} textAnchor="middle" fontSize="12" fill="#0f172a">
-              {lines.map((line, index) => <tspan key={index} x={node.x} dy={index ? 14 : 0}>{line}</tspan>)}
+            {node.shape === "decision" && lines.length <= 2 ? <path d={`M ${node.x} ${node.y-34} L ${node.x+94} ${node.y} L ${node.x} ${node.y+34} L ${node.x-94} ${node.y} Z`} fill="#eff6ff" stroke="#2563eb" strokeWidth="1.5" />
+              : <rect x={node.x-86} y={node.y-34} width="172" height="68" rx={node.shape === "round" ? "30" : "12"} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />}
+            <text x={node.x} y={node.y - (lines.length - 1) * lineHeight / 2 + 4} textAnchor="middle" fontSize={lines.length > 4 ? 10 : 12} fill="#0f172a">
+              {lines.map((line, index) => <tspan key={index} x={node.x} dy={index ? lineHeight : 0}>{line}</tspan>)}
             </text>
           </g>;
         })}
