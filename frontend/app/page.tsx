@@ -33,7 +33,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { idleResponse, responseActivity, responseIsActive } from "./response-activity.mjs";
 import { createSynchronizedPlayback } from "./synchronized-playback.mjs";
 import { createMetricsLedger } from "./metrics-ledger.mjs";
-import { TutorMarkdown } from "./tutor-markdown";
+import { TutorMarkdown, diagramsPresented } from "./tutor-markdown";
 import { createAudioResampler } from "./audio-resampler.mjs";
 import { ttsModelOptions } from "./tts-model-options.mjs";
 import { TeachingPromptEditor } from "./teaching-prompt-editor";
@@ -57,6 +57,7 @@ interface Message {
   id: string;
   role: Role;
   text: string;
+  deliveryMode?: "audio" | "text";
   reasoning?: string;
   streaming?: boolean;
   interrupted?: boolean;
@@ -301,7 +302,7 @@ function toBackendConfig(config: TutorConfig, promptDrafts: Record<string, strin
   };
 }
 
-function useTutorSocket(url: string) {
+function useTutorSocket(url: string, speechEnabled: boolean) {
   const [connected, setConnected] = useState(false);
   const [contextPending, setContextPending] = useState(false);
   const [contextNotice, setContextNotice] = useState("");
@@ -345,8 +346,9 @@ function useTutorSocket(url: string) {
     const ws = wsRef.current;
     if (!rendered || !ws || ws.readyState !== WebSocket.OPEN || stoppedRef.current || playbackTurnIdRef.current !== pendingTextDelivery.turnId || textDeliveryNotifiedRef.current.has(pendingTextDelivery.turnId)) return;
     textDeliveryNotifiedRef.current.add(pendingTextDelivery.turnId);
-    ws.send(JSON.stringify({ action: "browser_text_finished", turn_id: pendingTextDelivery.turnId }));
-  }, [messages, pendingTextDelivery]);
+    const diagramRendered = diagramsPresented(pendingTextDelivery.text, !speechEnabled);
+    ws.send(JSON.stringify({ action: "browser_text_finished", turn_id: pendingTextDelivery.turnId, diagram_rendered: diagramRendered }));
+  }, [messages, pendingTextDelivery, speechEnabled]);
 
   const finishAssistantMessage = (turnId: string, interrupted = false) => {
     setMessages((prev) => {
@@ -370,6 +372,7 @@ function useTutorSocket(url: string) {
       ws.send(JSON.stringify({ action: "browser_caption_progress", turn_id: turnId, text }));
     }
     const messageId = `assistant_${turnId}`;
+    const deliveryMode = deliveryModeRef.current;
     setMessages((prev) => {
       const index = prev.findIndex((message) => message.id === messageId);
       if (index >= 0) {
@@ -377,7 +380,7 @@ function useTutorSocket(url: string) {
         next[index] = { ...next[index], text: next[index].text + text };
         return next;
       }
-      return [...prev, { id: messageId, role: "assistant", text, streaming: true, timestamp: new Date().toLocaleTimeString() }];
+      return [...prev, { id: messageId, role: "assistant", deliveryMode, text, streaming: true, timestamp: new Date().toLocaleTimeString() }];
     });
   };
 
@@ -574,7 +577,7 @@ function useTutorSocket(url: string) {
             setMessages((prev) => {
               const next = [...prev];
               const last = next[next.length - 1];
-              const message: Message = { id: messageId, role: "assistant", text: data.text, reasoning: last?.role === "assistant" && last.streaming ? last.reasoning : undefined, streaming: false, timestamp: last?.timestamp || new Date().toLocaleTimeString() };
+              const message: Message = { id: messageId, role: "assistant", deliveryMode: "text", text: data.text, reasoning: last?.role === "assistant" && last.streaming ? last.reasoning : undefined, streaming: false, timestamp: last?.timestamp || new Date().toLocaleTimeString() };
               if (last?.role === "assistant" && last.streaming) next[next.length - 1] = message;
               else next.push(message);
               return next;
@@ -767,13 +770,14 @@ function useTutorSocket(url: string) {
 
           if (data.type === "thinking_chunk") {
             if (data.turn_id !== playbackTurnIdRef.current || stoppedRef.current) return;
+            const thinkingDeliveryMode = deliveryModeRef.current;
             setMessages((prev) => {
               const next = [...prev];
               const last = next[next.length - 1];
               if (last?.role === "assistant" && last.streaming) {
                 next[next.length - 1] = { ...last, reasoning: (last.reasoning || "") + data.text };
               } else {
-                next.push({ id: `assistant_${data.turn_id}`, role: "assistant", text: "", reasoning: data.text, streaming: true, timestamp: new Date().toLocaleTimeString() });
+                next.push({ id: `assistant_${data.turn_id}`, role: "assistant", deliveryMode: thinkingDeliveryMode, text: "", reasoning: data.text, streaming: true, timestamp: new Date().toLocaleTimeString() });
               }
               return next;
             });
@@ -1192,7 +1196,7 @@ function ConfigPanel({
 }
 
 
-function MessageBubble({ message }: { message: Message }) {
+function MessageBubble({ message, speechEnabled }: { message: Message; speechEnabled: boolean }) {
   const isUser = message.role === "user";
   return (
     <motion.div
@@ -1217,7 +1221,7 @@ function MessageBubble({ message }: { message: Message }) {
             <div className="mt-2 whitespace-pre-wrap text-sm leading-6">{message.reasoning}</div>
           </details>
         ) : null}
-        {isUser ? <div className="whitespace-pre-wrap text-sm leading-7">{message.text}</div> : <TutorMarkdown text={message.text} />}
+        {isUser ? <div className="whitespace-pre-wrap text-sm leading-7">{message.text}</div> : <TutorMarkdown text={message.text} streaming={message.streaming} allowDiagrams={!speechEnabled && message.deliveryMode === "text"} />}
         {message.interrupted ? (
           <div className="mt-2 text-xs text-slate-500">Response interrupted</div>
         ) : null}
@@ -1363,7 +1367,7 @@ function ConversationPanel({
 
 
           {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
+            <MessageBubble key={message.id} message={message} speechEnabled={speechEnabled} />
           ))}
 
           <LiveUserTranscriptBubble
@@ -1992,6 +1996,7 @@ function SourcesPanel({ sources, status }: { sources: SourceItem[]; status: stri
 }
 
 export default function Page() {
+  const [config, setConfig] = useState<TutorConfig>(defaultConfig);
   const {
     connected,
     stage,
@@ -2020,10 +2025,9 @@ export default function Page() {
     setCapturedText,
     setPartialText,
     setError,
-  } = useTutorSocket("ws://127.0.0.1:8001/ws");
+  } = useTutorSocket("ws://127.0.0.1:8001/ws", config.ttsEnabled);
 
   const [listening, setListening] = useState(false);
-  const [config, setConfig] = useState<TutorConfig>(defaultConfig);
   const [ttsOptions, setTtsOptions] = useState<TTSOption[]>(TTS_BACKENDS);
   const [promptCatalog, setPromptCatalog] = useState<{version: string; limit: number; defaults: Record<string, string>} | null>(null);
   const [promptCatalogError, setPromptCatalogError] = useState<string | null>(null);

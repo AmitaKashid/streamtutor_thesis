@@ -2008,7 +2008,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 with pending_judge_lock:
                     is_text_turn = turn_delivery_modes.get(turn_id) == "text" and turn_id in completed_text_turns
                 if is_text_turn:
-                    resolve_browser_delivery(turn_id, delivered=True)
+                    # A hidden, incomplete or unsupported diagram is not a
+                    # fully delivered answer. Older clients omit this flag.
+                    resolve_browser_delivery(turn_id, delivered=data.get("diagram_rendered") is not False)
                 continue
 
             if action in {"browser_audio_finished", "browser_audio_interrupted"}:
