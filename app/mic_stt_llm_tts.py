@@ -809,16 +809,19 @@ def run_llm_tts_pipeline(
     rag_time = 0.0
     context = ""
     retrieved_ids = []
+    retrieval_status = 'ready'
     if retriever is not None:
         rag_timer = Timer()
         hits = retriever.retrieve(retrieval_query, top_k=args.rag_top_k)
         context = retriever.format_context(hits)
+        retrieval_status = getattr(hits, 'support_status', 'ready')
         rag_time = rag_timer.elapsed()
         
         print(f"\n[RAG]")
         print(f"  latency : {rag_time:.3f}s")
         print(f"  top_k   : {len(hits)}")
         print(f"  follow-up anchored : {retrieval_anchored}")
+        print(f"  retrieval status : {retrieval_status}")
         print(f"  reviewed table supplied : {'[Reviewed PDF table transcription:' in context}")
         print(f"  retrieved:")
 
@@ -835,6 +838,7 @@ def run_llm_tts_pipeline(
         # Emit once, including an empty list when nothing was retrieved.
         emit({
             "type": "sources",
+            **({"status": retrieval_status} if retrieval_status == "low_support" else {}),
             "data": [
                 {
                     "id": str(getattr(h, "chunk_id", None) or getattr(h, "slide_id", None) or f"source_{i}"),
@@ -843,6 +847,7 @@ def run_llm_tts_pipeline(
                     "snippet": str(getattr(h, "text", ""))[:220],
                     "score": float(h.score) if getattr(h, "score", None) is not None else None,
                     "score_kind": getattr(h, "score_kind", "cosine"),
+                    "selection_reason": getattr(h, "selection_reason", ""),
                     "source_pdf": getattr(h, "source_pdf", ""),
                     "pdf_page": getattr(h, "slide_number", None),
                     "overlay_pages": list(getattr(h, "overlay_pages", ())),
@@ -920,6 +925,7 @@ def run_llm_tts_pipeline(
         example_context=example_mode,
         teaching_prompt=getattr(args, "teaching_prompt", None),
         output_mode="spoken" if tts_enabled else "written",
+        **({"retrieval_status": retrieval_status} if retrieval_status == "low_support" else {}),
     )
     print(f"[TEACHING] example context: {example_mode}")
     emit({

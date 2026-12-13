@@ -70,6 +70,7 @@ def compose_prompt(
     example_context: str = "everyday",
     teaching_prompt: Optional[str] = None,
     output_mode: str = "spoken",
+    retrieval_status: Optional[str] = None,
 ) -> str:
     """
     Compose a single plain-text prompt suitable for llama.cpp / text-generation backends.
@@ -96,6 +97,14 @@ def compose_prompt(
         ctx = context.strip()
         parts.append("[CONTEXT]\n" + ctx)
 
+    if retrieval_status == 'low_support':
+        parts.append("[COURSE EVIDENCE STATUS]\nNo clear match was found in the course slides. "
+                     "Do not claim slide support. For a question specifically about the slides, "
+                     "say the material could not be located and ask for details. For a general "
+                     "question, answer from general knowledge if possible and briefly say it "
+                     "was not checked against the slides.")
+    elif retrieval_status not in (None, 'ready'):
+        raise ValueError(f'Unknown retrieval status: {retrieval_status}')
     parts.append("[USER]\n" + uq)
     normalized_style = (style or "socratic").strip().lower()
     is_custom = teaching_prompt is not None and teaching_prompt != get_style_method(normalized_style)
