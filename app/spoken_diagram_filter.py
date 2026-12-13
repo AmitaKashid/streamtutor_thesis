@@ -1,4 +1,4 @@
-"""Remove fenced Mermaid diagrams from spoken output, across token boundaries.
+"""Remove supported fenced visuals from spoken output, across token boundaries.
 
 The filter delays only a possible fence prefix at the start of a line. Ordinary
 speech is passed through immediately. It treats an unfinished diagram as
@@ -8,7 +8,14 @@ from __future__ import annotations
 
 import re
 
-_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*mermaid(?:[ \t].*)?\r?$', re.I)
+_LANGUAGES = ('mermaid', 'tutor-chart')
+_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*(?:mermaid|tutor-chart)(?:[ \t].*)?\r?$', re.I)
+
+
+def _possible_language(suffix: str) -> bool:
+    return any(language.startswith(suffix) or
+               (suffix.startswith(language) and suffix[len(language):len(language)+1] in (' ', '\t'))
+               for language in _LANGUAGES)
 
 
 def _possible_opening(value: str) -> bool:
@@ -37,7 +44,7 @@ def _possible_opening(value: str) -> bool:
     if end < 3:
         return False
     suffix = suffix.lstrip(' \t').lower()
-    return 'mermaid'.startswith(suffix) or (suffix.startswith('mermaid') and suffix[7:8] in (' ', '\t'))
+    return _possible_language(suffix)
 
 
 class SpokenDiagramFilter:
@@ -95,10 +102,10 @@ class SpokenDiagramFilter:
             return ''
         tail = self.pending
         self.pending = ''
-        # Never speak a partial, recognizable Mermaid opening.
+        # Never speak a partial, recognizable visual opening or its info string.
         stripped = tail.lstrip(' ')
         markers = len(stripped) - len(stripped.lstrip(stripped[:1])) if stripped else 0
         suffix = stripped[markers:].strip().lower()
-        if markers >= 3 and suffix and 'mermaid'.startswith(suffix):
+        if markers >= 3 and suffix and _possible_language(suffix):
             return ''
         return tail

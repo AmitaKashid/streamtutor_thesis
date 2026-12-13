@@ -253,6 +253,38 @@ export function parseTutorFlowchart(source: string): Diagram | null {
     layout: horizontal ? "horizontal" : "vertical" };
 }
 
+type ScatterChart = { type: "scatter"; title: string; x: string; y: string; data: [number, number][] };
+type BarChart = { type: "bar"; title: string; x: string; y: string; data: [string, number][] };
+type TutorChart = ScatterChart | BarChart;
+
+// Model output is data, never JavaScript, HTML, or a chart configuration API.
+// Bounds keep rendering predictable and invalid specifications fail closed.
+export function parseTutorChart(source: string): TutorChart | null {
+  if (!source || source.length > MAX_DIAGRAM_CHARS) return null;
+  let chart: unknown;
+  try { chart = JSON.parse(source); } catch { return null; }
+  if (!chart || typeof chart !== "object" || Array.isArray(chart)) return null;
+  const value = chart as Record<string, unknown>;
+  const label = (v: unknown, limit: number): v is string => typeof v === "string" &&
+    v.trim().length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/.test(v);
+  const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1e9;
+  if (!label(value.title, 64) || !label(value.x, 24) || !label(value.y, 24) ||
+      !Array.isArray(value.data) || value.data.length < 2 || value.data.length > 10) return null;
+  if (value.type === "scatter" && value.data.every((row) => Array.isArray(row) && row.length === 2 && number(row[0]) && number(row[1]))) {
+    const data = value.data as [number, number][];
+    if (!chartTicks(...chartDomain(data.map(([x]) => x))) || !chartTicks(...chartDomain(data.map(([, y]) => y)))) return null;
+    return { type: "scatter", title: value.title, x: value.x, y: value.y, data };
+  }
+  if (value.type === "bar" && value.data.length <= 8 &&
+      value.data.every((row) => Array.isArray(row) && row.length === 2 && label(row[0], 18) && number(row[1])) &&
+      new Set(value.data.map((row) => row[0].trim().toLowerCase())).size === value.data.length) {
+    const data = value.data as [string, number][];
+    if (!chartTicks(...chartDomain(data.map(([, y]) => y), true))) return null;
+    return { type: "bar", title: value.title, x: value.x, y: value.y, data };
+  }
+  return null;
+}
+
 // A delivery acknowledgement must not claim a hidden, invalid, or incomplete
 // diagram was presented. Ordinary code blocks are outside this check.
 export function diagramsPresented(text: string, allowDiagrams: boolean): boolean {
@@ -268,7 +300,9 @@ export function diagramsPresented(text: string, allowDiagrams: boolean): boolean
       if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
       content.push(lines[index]);
     }
-    if (language === "mermaid" && (!allowDiagrams || index >= lines.length || !parseTutorFlowchart(content.join("\n")))) return false;
+    if ((language === "mermaid" || language === "tutor-chart") &&
+        (!allowDiagrams || index >= lines.length ||
+         !(language === "mermaid" ? parseTutorFlowchart(content.join("\n")) : parseTutorChart(content.join("\n"))))) return false;
   }
   return true;
 }
@@ -334,6 +368,98 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
   </figure>;
 }
 
+// Keep constant-valued series drawable; preserve the original values in the
+// accompanying textual list rather than claiming a fitted trend or statistic.
+function chartDomain(values: number[], includeZero = false): [number, number] {
+  const min = Math.min(...values, ...(includeZero ? [0] : []));
+  const max = Math.max(...values, ...(includeZero ? [0] : []));
+  if (min === max) { const pad = Math.abs(min) * 0.1 || 1; return [min - pad, max + pad]; }
+  return [min, max];
+}
+
+// Pick enough precision to keep tick labels distinct. Extremely narrow or
+// unwieldy domains fall back to prose instead of showing ambiguous scales.
+function chartTicks(min: number, max: number): string[] | null {
+  const values = [min, min + (max-min)/2, max];
+  if (values.some((n) => !Number.isFinite(n))) return null;
+  for (let precision = 3; precision <= 10; precision++) {
+    const labels = values.map((n) => {
+      if (n === 0) return "0";
+      if (Math.abs(n) >= 10000 || Math.abs(n) < 0.01) {
+        const [mantissa, exponent] = n.toExponential(precision - 1).split("e");
+        return `${Number(mantissa)}e${Number(exponent)}`;
+      }
+      return Number(n.toPrecision(precision)).toString();
+    });
+    // Rounding must not move a tick substantially relative to the axis span.
+    const tolerance = (max-min) * 0.005;
+    if (new Set(labels).size === 3 && labels.every((label, i) =>
+      label.length <= 12 && Math.abs(Number(label) - values[i]) <= tolerance)) return labels;
+  }
+  return null;
+}
+
+function TutorChartGraphic({ chart }: { chart: TutorChart }) {
+  const id = useId().replace(/[^A-Za-z0-9_-]/g, "");
+  const pairs = chart.data.map(([a, b]) => `${a}: ${b}`);
+  const description = chart.type === "scatter"
+    ? `${chart.title}. ${chart.x} versus ${chart.y}. Pairs: ${pairs.join("; ")}.`
+    : `${chart.title}. ${chart.y} by ${chart.x}. Values: ${pairs.join("; ")}.`;
+  const width = 460;
+  const height = chart.type === "scatter" ? 260 : 94 + chart.data.length * 31;
+  return <figure className="my-4 w-fit max-w-full rounded-xl border border-blue-100 bg-blue-50/40 p-3">
+    <figcaption className="mb-1 text-sm font-medium text-slate-800">{chart.title}</figcaption>
+    <p className="mb-1 text-xs text-slate-600">Illustrative chart</p>
+    <div className="overflow-x-auto" tabIndex={0} aria-label="Scrollable chart">
+      <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${width} ${height}`}
+        width={width} height={height} style={{ display: "block", maxWidth: "none", marginInline: "auto" }}>
+        <title id={`${id}-title`}>{chart.title}</title>
+        <desc id={`${id}-desc`}>{description}</desc>
+        {chart.type === "scatter" ? (() => {
+          const [xmin, xmax] = chartDomain(chart.data.map(([x]) => x));
+          const [ymin, ymax] = chartDomain(chart.data.map(([, y]) => y));
+          const xTicks = chartTicks(xmin, xmax)!, yTicks = chartTicks(ymin, ymax)!;
+          // Leave a little room between extreme points and the axes.
+          const x = (n: number) => 88 + 324 * (n - xmin) / (xmax - xmin);
+          const y = (n: number) => 188 - 150 * (n - ymin) / (ymax - ymin);
+          return <g>
+            {[0, 0.5, 1].map((t, i) => <g key={t}>
+              <line x1="76" x2="424" y1={y(ymin + t * (ymax-ymin))} y2={y(ymin + t * (ymax-ymin))} stroke="#dbeafe" />
+              <text x="68" y={y(ymin + t * (ymax-ymin)) + 4} textAnchor="end" fontSize="11" fill="#475569">{yTicks[i]}</text>
+              <text x={x(xmin + t * (xmax-xmin))} y="216" textAnchor={t === 0 ? "start" : t === 1 ? "end" : "middle"} fontSize="11" fill="#475569">{xTicks[i]}</text>
+            </g>)}
+            <path d="M 76 28 V 198 H 424" fill="none" stroke="#64748b" strokeWidth="1.2" />
+            {chart.data.map(([a, b], index) => <circle key={index} cx={x(a)} cy={y(b)} r="5" fill="#2563eb" stroke="white" strokeWidth="1.5"><title>{`${chart.x}: ${a}; ${chart.y}: ${b}`}</title></circle>)}
+            <text x="250" y="246" textAnchor="middle" fontSize="12" fill="#334155">{chart.x}</text>
+            <text x="16" y="113" textAnchor="middle" fontSize="12" fill="#334155" transform="rotate(-90 16 113)">{chart.y}</text>
+          </g>;
+        })() : (() => {
+          const [min, max] = chartDomain(chart.data.map(([, n]) => n), true);
+          const ticks = chartTicks(min, max)!;
+          const x = (n: number) => 154 + 260 * (n - min) / (max - min);
+          const zero = x(0), bottom = 36 + chart.data.length * 31;
+          return <g>
+            <text x="142" y="14" textAnchor="end" fontSize="11" fill="#475569">{chart.x}</text>
+            <line x1={zero} x2={zero} y1="23" y2={bottom} stroke="#64748b" strokeWidth="1.2" />
+            {chart.data.map(([name, value], index) => {
+              const y = 31 + index * 31, pos = x(value), left = Math.min(pos, zero);
+              return <g key={name}>
+                <text x="142" y={y + 14} textAnchor="end" fontSize="12" fill="#334155">{name}</text>
+                <rect x={left} y={y} width={Math.abs(pos-zero)} height="20" rx="4" fill="#3b82f6"><title>{`${name}: ${value}`}</title></rect>
+              </g>;
+            })}
+            {[0, 0.5, 1].map((t, i) => <text key={t} x={154 + 260*t} y={bottom + 15} textAnchor={t === 0 ? "start" : t === 1 ? "end" : "middle"} fontSize="11" fill="#475569">{ticks[i]}</text>)}
+            <text x="284" y={height - 8} textAnchor="middle" fontSize="12" fill="#334155">{chart.y}</text>
+          </g>;
+        })()}
+      </svg>
+    </div>
+    <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer">Chart values</summary>
+      <ul className="mt-2 list-disc pl-5">{pairs.map((pair, index) => <li key={index}>{pair}</li>)}</ul>
+    </details>
+  </figure>;
+}
+
 function UnavailableDiagram({ source, pending }: { source: string; pending: boolean }) {
   if (pending) return <div role="status" className="my-3 text-xs text-slate-500">Preparing diagram…</div>;
   return <div className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -362,13 +488,15 @@ export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }
       }
       const language = line.slice(line.indexOf(fence[1]) + fence[1].length).trim().toLowerCase();
       const languageToken = language.split(/\s+/, 1)[0];
-      const isDiagram = languageToken === "mermaid" || (streaming && languageToken.length > 0 && "mermaid".startsWith(languageToken));
+      const languages = ["mermaid", "tutor-chart"];
+      const isDiagram = languages.includes(languageToken) || (streaming && languageToken.length > 0 && languages.some((name) => name.startsWith(languageToken)));
       if (isDiagram) {
         if (allowDiagrams) {
           const diagramSource = content.join("\n");
           const complete = index < lines.length;
-          const diagram = complete ? parseTutorFlowchart(diagramSource) : null;
-          blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} />
+          const diagram = complete && languageToken === "mermaid" ? parseTutorFlowchart(diagramSource) : null;
+          const chart = complete && languageToken === "tutor-chart" ? parseTutorChart(diagramSource) : null;
+          blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} /> : chart ? <TutorChartGraphic key={start} chart={chart} />
             : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} />);
         }
       } else {

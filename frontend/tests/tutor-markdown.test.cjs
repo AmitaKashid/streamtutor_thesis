@@ -171,6 +171,72 @@ test('keeps branches and labeled paths readable without stretching wide graphs',
   assert.doesNotMatch(svg, /width:100%|min-width/);
 });
 
+test('plots the actual supplied pairs as a compact, accessible scatter plot', () => {
+  const chart = { type: 'scatter', title: 'Study time and score', x: 'Hours', y: 'Score', data: [[1,50],[2,60],[3,70]] };
+  const text = `Here are three hypothetical points.\n\`\`\`tutor-chart\n${JSON.stringify(chart)}\n\`\`\``;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /Study time and score/);
+  assert.match(html, /Illustrative chart/);
+  assert.match(html, /Hours versus Score\. Pairs: 1: 50; 2: 60; 3: 70/);
+  assert.match(html, /<circle[^>]*cx="88" cy="188"/);
+  assert.match(html, /<circle[^>]*cx="250" cy="113"/);
+  assert.match(html, /<circle[^>]*cx="412" cy="38"/);
+  assert.equal((html.match(/<circle\b/g) || []).length, 3);
+  assert.match(html, /Chart values/);
+  assert.match(html, /width="460" height="260"/);
+  assert.match(html, /overflow-x-auto/);
+  assert.doesNotMatch(html, /<polyline|NaN|Infinity|<script>/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), true);
+  assert.equal(compiled.exports.diagramsPresented(text, false), false);
+});
+
+test('compares categories with an accurate zero baseline, including negative values', () => {
+  const chart = { type: 'bar', title: 'Change by group', x: 'Group', y: 'Change', data: [['A',-2],['B',3],['C',0]] };
+  const text = `\`\`\`tutor-chart\n${JSON.stringify(chart)}\n\`\`\``;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /Change by Group\. Values: A: -2; B: 3; C: 0/);
+  assert.match(html, /<rect x="154" y="31" width="104"/);
+  assert.match(html, /<rect x="258" y="62" width="156"/);
+  assert.doesNotMatch(html, /NaN|Infinity/);
+});
+
+test('validates chart data and keeps untrusted labels as text', () => {
+  const base = { type: 'scatter', title: '<script>bad</script>', x: 'X', y: 'Y', data: [[1,2],[3,4]] };
+  const parse = compiled.exports.parseTutorChart;
+  assert.ok(parse(JSON.stringify(base)));
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
+    text: `\`\`\`tutor-chart\n${JSON.stringify(base)}\n\`\`\``, allowDiagrams: true,
+  }));
+  assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  for (const bad of [
+    { ...base, data: [[1,2]] },
+    { ...base, data: [[1,'2'],[3,4]] },
+    { ...base, data: [[1,2],[1e20,4]] },
+    { ...base, type: 'line' },
+    { ...base, type: 'bar', data: [['A',1],['A',2]] },
+    { ...base, title: '' },
+  ]) assert.equal(parse(JSON.stringify(bad)), null);
+  assert.equal(parse('{"type":"scatter","data":[[1,2],[1e999,3]]}'), null);
+  assert.equal(parse('x'.repeat(4097)), null);
+  assert.equal(parse(JSON.stringify({ ...base, data: [[1,2],[1 + Number.EPSILON,3]] })), null);
+});
+
+test('hides charts in spoken turns and rejects invalid or incomplete delivery', () => {
+  const chart = '{"type":"scatter","title":"Trend","x":"Hours","y":"Score","data":[[1,50],[2,60]]}';
+  const valid = `Before\n\`\`\`tutor-chart\n${chart}\n\`\`\`\nAfter`;
+  const hidden = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: valid, allowDiagrams: false }));
+  assert.match(hidden, /Before/);
+  assert.match(hidden, /After/);
+  assert.doesNotMatch(hidden, /<svg|tutor-chart|Score/);
+  const partial = valid.replace('```\nAfter', '');
+  const pending = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: partial, allowDiagrams: true, streaming: true }));
+  assert.match(pending, /Preparing diagram/);
+  assert.doesNotMatch(pending, /Hours|Score/);
+  assert.equal(compiled.exports.diagramsPresented(partial, true), false);
+  assert.equal(compiled.exports.diagramsPresented(valid.replace(chart, '{}'), true), false);
+});
+
 test('suppresses diagrams in speech mode and does not expose their source', () => {
   const text = 'Before\n```mermaid\nflowchart TD\nA["Secret node"] --> B["Outcome"]\n```\nAfter';
   const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: false }));

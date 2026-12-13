@@ -6,6 +6,7 @@ from test_speech_text_segments import run_pipeline, StreamingTTS
 
 
 ANSWER = 'A simple tree.\n```mermaid\nflowchart TD\nA["Question"] --> B["Outcome"]\n```\nThe path reaches a leaf.'
+CHART = 'A small example.\n```tutor-chart\n{"type":"scatter","title":"Trend","x":"Hours","y":"Score","data":[[1,50],[2,60]]}\n```\nThe points rise.'
 
 
 class DiagramPipelineTests(unittest.TestCase):
@@ -22,9 +23,21 @@ class DiagramPipelineTests(unittest.TestCase):
         self.assertIn('The path reaches a leaf.', generated)
 
     def test_written_pipeline_retains_diagram_for_the_renderer(self):
-        events = run_pipeline('stream-input', None, enabled=False, pieces=list(ANSWER))
-        answer = next(event['text'] for event in events if event['type']=='text_complete')
-        self.assertEqual(answer, ANSWER)
+        for output in (ANSWER, CHART):
+            events = run_pipeline('stream-input', None, enabled=False, pieces=list(output))
+            answer = next(event['text'] for event in events if event['type']=='text_complete')
+            self.assertEqual(answer, output)
+
+    def test_speech_pipeline_suppresses_chart_across_token_boundaries(self):
+        engine = StreamingTTS()
+        events = run_pipeline('stream-input', engine, pieces=list(CHART), immediate=True)
+        spoken = ''.join(''.join(request) for request in engine.requests)
+        generated = ''.join(event.get('text','') for event in events if event['type']=='llm_chunk')
+        for content in (spoken, generated):
+            self.assertNotIn('tutor-chart', content.lower())
+            self.assertNotIn('"scatter"', content.lower())
+        self.assertIn('A small example.', generated)
+        self.assertIn('The points rise.', generated)
 
     def test_written_first_text_is_delivered_before_diagram_is_generated(self):
         release = threading.Event()
