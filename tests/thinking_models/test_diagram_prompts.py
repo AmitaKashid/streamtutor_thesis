@@ -10,11 +10,17 @@ class DiagramPromptTests(unittest.TestCase):
             self.assertNotIn('```mermaid', spoken)
             self.assertIn('Do not output diagrams', spoken)
             self.assertIn('```mermaid', written)
-            self.assertIn('otherwise use no diagram', written)
-            self.assertIn('Never replace the explanation', written)
+            self.assertIn('omit if it adds little', written)
+            self.assertIn('never replace the explanation', written)
             self.assertIn('label decision branches', written)
-            self.assertIn('State assumptions for hypothetical examples', written)
-            self.assertIn('do not invent facts', written)
+            self.assertIn('mark made-up examples hypothetical', written)
+            self.assertIn('Never invent real or slide data', written)
+            self.assertIn('scatter plot for paired numeric relationships', written)
+            self.assertIn('bar chart for category comparisons', written)
+            self.assertIn('Distinguish priors, likelihoods, scores and posteriors', written)
+            self.assertIn('Naive Bayes comparisons need class priors', written)
+            self.assertIn('```tutor-chart', written)
+            self.assertNotIn('```tutor-chart', spoken)
 
     def test_written_custom_teaching_instructions_cannot_disable_output_rules(self):
         prompt = compose_prompt(style='socratic', user_query='Explain a tree', output_mode='written',

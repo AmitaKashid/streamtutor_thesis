@@ -118,13 +118,16 @@ def compose_prompt(
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     delivery = {
         "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting. Do not output diagrams, diagram code, or Mermaid blocks.",
-        "written": ("Use concise Markdown. Add one flowchart only when it clarifies a process or decision; otherwise use no diagram. "
-                    "Never replace the explanation with the diagram. Use specific node labels and label decision branches. "
-                    "State assumptions for hypothetical examples; do not invent facts or present simplified rules as universal. "
-                    "Use a fenced mermaid flowchart TD, at most eight nodes, one arrow per line, with quoted node labels. Follow this template:\n"
+        "written": ("Use concise Markdown. Prefer at most ONE useful visual: a flowchart for steps or branching, a scatter plot for paired numeric relationships, or a bar chart for category comparisons. "
+                    "Honor explicit visual requests when feasible; omit if it adds little, values are missing, or the student asks for none. Explain it nearby; never replace the explanation. "
+                    "Plot only values stated in the answer or supplied by the student; mark made-up examples hypothetical. Never invent real or slide data. "
+                    "Distinguish priors, likelihoods, scores and posteriors; Naive Bayes comparisons need class priors.\n"
+                    "Flowchart: fenced mermaid TD, at most eight nodes, connected and acyclic; label decision branches, one arrow per line. No styles, links, HTML, subgraphs or chained arrows. Example:\n"
                     "```mermaid\nflowchart TD\nA{\"Question?\"} -->|Yes| B[\"Outcome one\"]\nA -->|No| C[\"Outcome two\"]\n```\n"
-                    "Use only connected, acyclic, top-to-bottom flows; no styles, links, subgraphs, HTML or chained arrows. "
-                    "If unsuitable, explain in words."),
+                    "Charts: fenced tutor-chart JSON only. Axis labels: at most 24 characters. Scatter: 2 to 10 numeric pairs. Example:\n"
+                    "```tutor-chart\n{\"type\":\"scatter\",\"title\":\"Study and score\",\"x\":\"Hours\",\"y\":\"Score\",\"data\":[[1,50],[2,60],[3,70]]}\n```\n"
+                    "For bars use the same fields, \"type\":\"bar\" and \"data\":[[\"A\",2],[\"B\",3]]; 2 to 8 distinct categories, at most 18 characters each. "
+                    "If an accurate supported visual cannot be made, use prose."),
     }[output_mode]
     parts.append("[OUTPUT FORMAT]\n" + delivery)
     parts.append("[ASSISTANT]\n")
