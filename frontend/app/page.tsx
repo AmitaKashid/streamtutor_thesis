@@ -61,6 +61,7 @@ interface Message {
   reasoning?: string;
   streaming?: boolean;
   interrupted?: boolean;
+  noAudio?: boolean;
   timestamp: string;
 }
 
@@ -350,15 +351,16 @@ function useTutorSocket(url: string, speechEnabled: boolean) {
     ws.send(JSON.stringify({ action: "browser_text_finished", turn_id: pendingTextDelivery.turnId, diagram_rendered: diagramRendered }));
   }, [messages, pendingTextDelivery, speechEnabled]);
 
-  const finishAssistantMessage = (turnId: string, interrupted = false) => {
+  const finishAssistantMessage = (turnId: string, interrupted = false, noAudio = false) => {
     setMessages((prev) => {
       const id = `assistant_${turnId}`;
-      if (interrupted && !prev.some((message) => message.id === id)) {
+      if ((interrupted || noAudio) && !prev.some((message) => message.id === id)) {
         return [...prev, { id, role: "assistant", text: "", streaming: false,
-          interrupted: true, timestamp: new Date().toLocaleTimeString() }];
+          interrupted, noAudio, timestamp: new Date().toLocaleTimeString() }];
       }
       return prev.map((message) => message.id === id
-        ? { ...message, streaming: false, interrupted: message.interrupted || interrupted }
+        ? { ...message, streaming: false, interrupted: message.interrupted || interrupted,
+            noAudio: message.noAudio || noAudio }
         : message);
     });
   };
@@ -457,12 +459,15 @@ function useTutorSocket(url: string, speechEnabled: boolean) {
         },
         onDrained: (turnId) => {
           if (turnId !== playbackTurnIdRef.current || stoppedRef.current) return;
-          finishAssistantMessage(turnId);
+          const noAudio = !receivedAudioRef.current;
+          finishAssistantMessage(turnId, false, noAudio);
           updateResponse({ type: "audio_done" });
           const ws = wsRef.current;
-          if (!receivedAudioRef.current || notifiedTurnIdsRef.current.has(turnId) || ws?.readyState !== WebSocket.OPEN) return;
+          if (notifiedTurnIdsRef.current.has(turnId) || ws?.readyState !== WebSocket.OPEN) return;
           notifiedTurnIdsRef.current.add(turnId);
-          ws.send(JSON.stringify({ action: "browser_audio_finished", turn_id: turnId }));
+          // Empty output is not a successfully delivered answer. Release the
+          // server's pending turn without triggering successful-delivery judging.
+          ws.send(JSON.stringify({ action: noAudio ? "browser_audio_interrupted" : "browser_audio_finished", turn_id: turnId }));
         },
         onError: (turnId) => {
           if (turnId !== playbackTurnIdRef.current || stoppedRef.current) return;
@@ -1222,7 +1227,9 @@ function MessageBubble({ message, speechEnabled }: { message: Message; speechEna
           </details>
         ) : null}
         {isUser ? <div className="whitespace-pre-wrap text-sm leading-7">{message.text}</div> : <TutorMarkdown text={message.text} streaming={message.streaming} allowDiagrams={!speechEnabled && message.deliveryMode === "text"} />}
-        {message.interrupted ? (
+        {message.noAudio ? (
+          <div className="mt-2 text-xs text-slate-500">No audio was produced. Try asking again.</div>
+        ) : message.interrupted ? (
           <div className="mt-2 text-xs text-slate-500">Response interrupted</div>
         ) : null}
         {message.streaming ? (
@@ -1638,10 +1645,10 @@ function MetricsTable({ history }: { history: TurnMetricRecord[] }) {
                 <th className={columnHeaderClass}>Model</th>
                 <th className={columnHeaderClass} title="Full tokenized prompt, including system and chat template; measured by the model server.">Prompt tokens</th>
                 <th className={columnHeaderClass} title="Prompt tokens reused from the server's prefix cache.">Cached tokens</th>
-                <th className={columnHeaderClass} title="Server prompt-processing time; excludes queue and network. Cached tokens are not reprocessed.">Prefill</th>
+                <th className={columnHeaderClass} title="Server prompt-processing time; excludes queue and network. For Llama 3 this times the first model evaluation and GPU synchronization.">Prefill</th>
                 <th className={columnHeaderClass} title="All generated tokens, including thinking when enabled.">Output tokens</th>
-                <th className={columnHeaderClass} title="Server-reported generation time, including reasoning and answer tokens.">Decode</th>
-                <th className={columnHeaderClass} title="Server-reported generated token rate; includes reasoning when enabled.">Decode tok/s</th>
+                <th className={columnHeaderClass} title="Server generation time. For Llama 3 this sums model steps after the first token, excluding end-of-generation steps and network waits.">Decode</th>
+                <th className={columnHeaderClass} title="Server generated token rate. For Llama 3 this uses measured steps after the first token; other models may report different timing boundaries.">Decode tok/s</th>
                 <th className={columnHeaderClass} title="First reasoning chunk to first answer chunk; client-observed.">Thinking</th>
                 <th className={columnHeaderClass} title="Time until the first answer text is available, including any thinking.">LLM TTFT (answer)</th>
                 <th className={columnHeaderClass}>LLM total</th>
@@ -1725,6 +1732,9 @@ function MetricsTable({ history }: { history: TurnMetricRecord[] }) {
           </table>
         </div>
       </div>
+      <p className="mt-3 text-xs text-slate-500">
+        A dash means a measurement is unavailable or does not apply. Llama 3 token metrics require a compatible updated remote server; thinking time applies only when reasoning is reported.
+      </p>
     </section>
   );
 }
