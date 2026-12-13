@@ -2,12 +2,15 @@
 import time
 import threading
 import unittest
+import contextlib
+import io
 from test_speech_text_segments import run_pipeline, StreamingTTS
 
 
 ANSWER = 'A simple tree.\n```mermaid\nflowchart TD\nA["Question"] --> B["Outcome"]\n```\nThe path reaches a leaf.'
 CHART = 'A small example.\n```tutor-chart\n{"type":"scatter","title":"Trend","x":"Hours","y":"Score","data":[[1,50],[2,60]]}\n```\nThe points rise.'
 TABLE = 'A confusion matrix.\n| Actual / Predicted | Positive | Negative |\n|---|---|---|\n| Positive | TP | FN |\n| Negative | FP | TN |'
+TREE = 'An example.\n```tutor-tree\n{"origin":"hypothetical","title":"Toy","features":["Rain"],"target":"Plan","rows":[["Yes","Stay"],["Yes","Stay"],["No","Go"],["No","Go"]]}\n```\nThis is illustrative.'
 
 
 class DiagramPipelineTests(unittest.TestCase):
@@ -24,10 +27,36 @@ class DiagramPipelineTests(unittest.TestCase):
         self.assertIn('The path reaches a leaf.', generated)
 
     def test_written_pipeline_retains_diagram_for_the_renderer(self):
-        for output in (ANSWER, CHART, TABLE):
+        for output in (ANSWER, CHART, TABLE, TREE):
             events = run_pipeline('stream-input', None, enabled=False, pieces=list(output))
             answer = next(event['text'] for event in events if event['type']=='text_complete')
             self.assertEqual(answer, output)
+
+    def test_all_configured_model_routes_share_written_policy_and_streaming(self):
+        # Protocol stubs exercise the shared pipeline, not the live models.
+        from prompts.registry import compose_prompt
+        class LegacyProvider:
+            def __init__(self): self.prompts = []
+            def stream_with_cancel_metrics(self, prompt, event, **kwargs):
+                self.prompts.append(prompt)
+                yield from [TREE[:20], TREE[20:]]
+        class ThinkingProvider:
+            def __init__(self): self.prompts = []
+            def stream_with_cancel(self, prompt, event, **kwargs):
+                self.prompts.append(prompt)
+                yield from [TREE[:20], TREE[20:]]
+        models = ('llama3_8b_q4', 'gemma4_26b_q3', 'qwen3_5_9b_q6',
+                  'gemma4_e4b_thinking', 'bonsai2_9b_thinking')
+        for model in models:
+            for style in ('socratic', 'inquiry', 'adaptive', 'collaborative'):
+                with self.subTest(model=model, style=style), contextlib.redirect_stdout(io.StringIO()):
+                    provider = LegacyProvider() if model.startswith('llama') else ThinkingProvider()
+                    events = run_pipeline('stream-input', None, enabled=False, llm=provider,
+                        composer=compose_prompt, args_overrides={'llm_model':model, 'teaching_style':style})
+                    self.assertEqual(len(provider.prompts), 1)
+                    self.assertIn('```tutor-tree', provider.prompts[0])
+                    answer = next(event['text'] for event in events if event['type']=='text_complete')
+                    self.assertEqual(answer, TREE)
 
     def test_speech_pipeline_suppresses_chart_across_token_boundaries(self):
         engine = StreamingTTS()
@@ -39,6 +68,16 @@ class DiagramPipelineTests(unittest.TestCase):
             self.assertNotIn('"scatter"', content.lower())
         self.assertIn('A small example.', generated)
         self.assertIn('The points rise.', generated)
+
+    def test_speech_pipeline_suppresses_data_tree_for_every_token_boundary(self):
+        engine = StreamingTTS()
+        events = run_pipeline('stream-input', engine, pieces=list(TREE), immediate=True)
+        spoken = ''.join(''.join(request) for request in engine.requests)
+        generated = ''.join(event.get('text', '') for event in events if event['type'] == 'llm_chunk')
+        for content in (spoken, generated):
+            self.assertNotIn('tutor-tree', content)
+            self.assertNotIn('"origin"', content)
+        self.assertIn('This is illustrative.', generated)
 
     def test_written_first_text_is_delivered_before_diagram_is_generated(self):
         release = threading.Event()
