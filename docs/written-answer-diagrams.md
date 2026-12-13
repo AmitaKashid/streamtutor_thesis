@@ -7,6 +7,7 @@ When Read aloud is off, the selected LLM chooses whether to include a visual whi
 | Learning need | Preferred visual | Example |
 | --- | --- | --- |
 | Sequence, dependency or decision path | Flowchart or branching tree | A decision tree or Naive Bayes prediction steps |
+| Matrix or compact comparison | Markdown table | Confusion matrix, with actual and predicted axes identified |
 | Relationship between two numeric variables | Scatter plot | Pairs of study hours and exam scores for a hypothetical correlation example |
 | Comparison across categories | Bar chart | Clearly labeled class scores with their meaning explained |
 | Simple fact, insufficient values, or student says not to draw | Prose | A short definition with no numeric example |
@@ -16,6 +17,14 @@ These are task-based heuristics, not a guarantee of learning improvement or a fi
 The selection and layout are informed by the [What Works Clearinghouse practice guide](https://ies.ed.gov/ncee/wwc/Docs/PracticeGuide/20072004.pdf), which recommends relevant graphics with nearby verbal explanations, and by the [NIST scatter-plot guide](https://www.itl.nist.gov/div898/handbook/eda/section3/scatterp.htm), which discusses relationships, outliers, and why association does not establish causality. [scikit-learn's Naive Bayes formulation](https://scikit-learn.org/stable/modules/naive_bayes.html) shows the role of the class prior. The engineering rules above are our application of this guidance and have not yet been validated through a user study.
 
 The frontend renders supported completed Mermaid code fences as accessible SVG using React text nodes. The application does not inject model-provided HTML or execute diagram scripts, load remote resources, or depend on a hosted diagram service. A diagram has a text description, a keyboard-focusable scrolling region, and a “Diagram as text” expansion. Its current renderer intentionally supports only a bounded subset: a single connected top-to-bottom (`flowchart TD`/`TB`) acyclic graph, up to 10 nodes and 12 edges, at most four nodes per level, with simple rectangular, rounded, or decision nodes. Edges should use one `-->` per line and may have `|label|` branches. Node labels can be quoted or plain text. Styles, links, clicks, subgraphs, complex Mermaid syntax, crossing edges, and diagrams exceeding the bounds are rejected rather than being rendered incorrectly.
+
+A question-shaped box that branches is displayed as a decision node. Branches with duplicate labels are rejected; a question or decision with some labeled and some unlabeled branches is also rejected. These checks cover only structural ambiguity. They do not prove that the branch labels are exhaustive, that the diagram is factually plausible, or that its paths agree with surrounding prose and questions. The written prompt asks the model to explain the displayed branches and keep a follow-up in the same example, but a human or an evaluated verifier must still check semantic consistency.
+
+## Tables
+
+The written-answer renderer accepts compact pipe-delimited Markdown tables with a header and delimiter row, optional alignment markers, and inline emphasis, code and mathematics. Escaped pipes and pipes within balanced code or math remain in their cell. A partial streamed row is not placed into the table until complete. Extra cells are not silently dropped; unsupported or malformed syntax remains available as escaped text. Wide tables scroll horizontally and use HTML column headers. A recognizable two-by-two binary confusion matrix also uses row headers; when explicit TP/FP/FN/TN labels contradict the axes and their positive/negative labels, a warning appears. This narrow check does not validate numeric counts, unlabeled matrices, the surrounding explanation, multiclass tables, or all possible axis conventions. The application never silently changes model-generated values. Axis conventions vary, so students should read the stated labels rather than rely on position alone.
+
+This is a supported subset of [GitHub-flavored Markdown tables](https://github.github.com/gfm/#tables-extension-). The header associations follow the [W3C table accessibility guidance](https://www.w3.org/WAI/tutorials/tables/). The binary-cell check follows the actual-versus-predicted meaning in [scikit-learn's confusion-matrix documentation](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.confusion_matrix.html); other conventions can swap the axes.
 
 Diagrams are displayed at their intrinsic size instead of being enlarged to fill the answer. Unlabeled two- and three-step chains use a compact horizontal layout; branching trees and labeled edges stay vertical. Wide diagrams scroll horizontally, preserving text size on narrow displays. The written prompt requests specific labels and explicit assumptions for hypothetical examples. These instructions encourage useful diagrams but cannot verify their educational value or factual correctness.
 
@@ -45,7 +54,7 @@ The model streams prose through the existing response path; rendering the diagra
 
 The browser reports a written turn as fully delivered only when every diagram in it was visible and successfully rendered. Hidden, malformed, or incomplete diagrams are reported as not fully delivered to the existing evaluation coordinator; ordinary text turns retain their existing acknowledgement behavior. Conversation history may still contain the original generated Mermaid source for a written turn.
 
-In spoken mode, the prompt forbids diagrams. A streaming filter also removes fenced `mermaid` and `tutor-chart` blocks before text reaches TTS, captions, and conversation history, even when the fence arrives across token boundaries. An unclosed diagram is suppressed through the end of that spoken answer. This safeguard recognizes these two fenced formats; it is not a general detector for all possible ASCII art, other diagram languages, or model errors.
+In spoken mode, the prompt discourages tables and forbids diagrams. A streaming filter also removes fenced `mermaid` and `tutor-chart` blocks before text reaches TTS, captions, and conversation history, even when the fence arrives across token boundaries. An unclosed diagram is suppressed through the end of that spoken answer. This safeguard recognizes these two fenced formats; it is not a general detector for all possible ASCII art, ordinary Markdown tables, other diagram languages, or model errors.
 
 ## Checks
 
@@ -60,7 +69,7 @@ The tests exercise the supported layouts, numeric positions and zero baseline, m
 
 ## Optional model pilot
 
-With a compatible llama-server endpoint already running and the tutor idle, the following performs 18 real generation requests: nine fixed synthetic questions, each with the preceding written-output instructions and with the new instructions, in randomized order. It does not use live retrieval, TTS, or a judge, and it does not overwrite the output file. The previous and candidate prompts differ only in the output-format section; thinking is disabled and server prompt caching is requested off. First-answer timing is client-observed and includes network and server waits. Do not compare it directly with UI TTFT without checking their timing boundaries.
+With a compatible llama-server endpoint already running and the tutor idle, the following performs 24 real generation requests: twelve fixed synthetic questions, each with the earlier flowchart-only output instruction and with the current output instruction, in randomized order. It does not use live retrieval, TTS, or a judge, and it does not overwrite the output file. The paired prompts share the current common policy and differ only in their output-format section, so the baseline is not an exact reproduction of an older release. Thinking is disabled and server prompt caching is requested off. First-answer timing is client-observed and includes network and server waits. Do not compare it directly with UI TTFT without checking their timing boundaries.
 
 ```bat
 .venv\Scripts\python.exe scripts\evaluate_visual_selection.py --url http://127.0.0.1:8008 --output visual-selection-pilot.jsonl
