@@ -10,7 +10,8 @@ def filtered(pieces):
 class SpokenDiagramFilterTests(unittest.TestCase):
     def test_strips_diagram_at_every_possible_token_boundary(self):
         for language, body in [('mermaid', 'flowchart TD\nA["A"] --> B["B"]'),
-                               ('tutor-chart', '{"type":"scatter","data":[[1,2],[3,4]]}')]:
+                               ('tutor-chart', '{"type":"scatter","data":[[1,2],[3,4]]}'),
+                               ('tutor-tree', '{"origin":"hypothetical","rows":[]}')]:
             source = f'Before.\n```{language}\n{body}\n```\nAfter.'
             expected = 'Before.\nAfter.'
             self.assertEqual(filtered(list(source)), expected)
@@ -23,6 +24,7 @@ class SpokenDiagramFilterTests(unittest.TestCase):
         self.assertEqual(filtered(['First\n```mermaid\nA --> B\nremaining unclosed']), 'First\n')
         self.assertEqual(filtered(['First\n```tutor-chart\n{"data":']), 'First\n')
         self.assertEqual(filtered(['First\n```tutor-chart extra']), 'First\n')
+        self.assertEqual(filtered(['First\n```tutor-tree\n{"rows":']), 'First\n')
 
     def test_leaves_non_diagram_text_and_code_alone(self):
         for text in ['A natural sentence without a line break.',
@@ -30,7 +32,8 @@ class SpokenDiagramFilterTests(unittest.TestCase):
                      '```python\nprint(42)\n```\nDone.',
                      'A diagram is optional.\n  Another line.',
                      '```mermaidish\nnot a diagram\n```',
-                     '```tutor-chartish\nnot a diagram\n```']:
+                     '```tutor-chartish\nnot a diagram\n```',
+                     '```tutor-treeish\nnot a diagram\n```']:
             self.assertEqual(filtered(list(text)), text)
 
     def test_does_not_buffer_ordinary_first_speech_chunk(self):

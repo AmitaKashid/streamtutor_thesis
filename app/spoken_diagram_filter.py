@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import re
 
-_LANGUAGES = ('mermaid', 'tutor-chart')
-_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*(?:mermaid|tutor-chart)(?:[ \t].*)?\r?$', re.I)
+_LANGUAGES = ('mermaid', 'tutor-chart', 'tutor-tree')
+_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*(?:mermaid|tutor-chart|tutor-tree)(?:[ \t].*)?\r?$', re.I)
 
 
 def _possible_language(suffix: str) -> bool:

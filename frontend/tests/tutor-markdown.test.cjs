@@ -19,6 +19,126 @@ compiled._compile(output, filename);
 const { TutorMarkdown } = compiled.exports;
 const render = (text) => renderToStaticMarkup(React.createElement(TutorMarkdown, { text }));
 
+const toyTree = {
+  origin: 'hypothetical', title: 'Choose a plan', features: ['Rain', 'Wind'], target: 'Plan',
+  rows: [['Yes','Weak','Stay'], ['Yes','Strong','Stay'], ['No','Weak','Go'], ['No','Strong','Go']],
+};
+const treeBlock = (value) => `\`\`\`tutor-tree\n${JSON.stringify(value)}\n\`\`\``;
+
+test('computes a meaningful classification tree from the displayed examples', () => {
+  const tree = compiled.exports.parseTutorTree(JSON.stringify(toyTree));
+  assert.equal(tree.root.feature, 'Rain');
+  assert.equal(tree.root.size, 4);
+  assert.deepEqual(tree.root.children.map(({ value, node }) => [value, node.prediction, node.size]), [
+    ['Yes', 'Stay', 2], ['No', 'Go', 2],
+  ]);
+  const text = `A hypothetical decision tree.\n${treeBlock(toyTree)}`;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /Illustrative decision tree/);
+  assert.match(html, /4 hypothetical examples/);
+  assert.match(html, /not verified course data/);
+  assert.match(html, /Rain = Yes → predict Stay \(2 Stay\)/);
+  assert.match(html, /View paths and example data/);
+  assert.match(html, /<table/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), true);
+  assert.equal(compiled.exports.diagramsPresented(text, false), false);
+});
+
+test('derives deeper branches and reports ties without making up a class', () => {
+  const deeper = { ...toyTree, rows: [
+    ['Yes','Weak','Stay'], ['Yes','Strong','Stay'], ['No','Weak','Stay'], ['No','Strong','Go'],
+  ] };
+  const tree = compiled.exports.parseTutorTree(JSON.stringify(deeper));
+  assert.equal(tree.root.feature, 'Rain'); // equal information gain: declared feature order wins
+  const no = tree.root.children.find((child) => child.value === 'No').node;
+  assert.equal(no.feature, 'Wind');
+  assert.deepEqual(no.children.map(({ node }) => node.prediction), ['Stay', 'Go']);
+  const tied = { origin: 'hypothetical', title: 'Tie', features: ['Group'], target: 'Class',
+    rows: [['A','Yes'],['A','No'],['B','Yes'],['B','Yes']] };
+  const tieRoot = compiled.exports.parseTutorTree(JSON.stringify(tied)).root;
+  assert.equal(tieRoot.children.find((child) => child.value === 'A').node.prediction, null);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: treeBlock(tied), allowDiagrams: true }));
+  assert.match(html, /tied classes; no prediction/);
+});
+
+test('tree splits and leaf counts agree with the rows over all binary labelings', () => {
+  const entropy = (rows) => {
+    const yes = rows.filter((row) => row[2] === 'Yes').length / rows.length;
+    return [yes, 1-yes].filter(Boolean).reduce((sum, p) => sum - p * Math.log2(p), 0);
+  };
+  const gain = (rows, col) => entropy(rows) - ['A', 'B'].reduce((sum, value) => {
+    const group = rows.filter((row) => row[col] === value);
+    return sum + (group.length ? group.length / rows.length * entropy(group) : 0);
+  }, 0);
+  for (let mask = 1; mask < 255; mask++) {
+    const rows = Array.from({length: 8}, (_, i) => [i < 4 ? 'A' : 'B', i % 4 < 2 ? 'A' : 'B',
+      mask & (1 << i) ? 'Yes' : 'No']);
+    const spec = { origin: 'hypothetical', title: 'Case', features: ['First', 'Second'], target: 'Result', rows };
+    const tree = compiled.exports.parseTutorTree(JSON.stringify(spec));
+    const gains = [gain(rows, 0), gain(rows, 1)];
+    if (Math.max(...gains) < 1e-9) { assert.equal(tree, null); continue; }
+    assert.ok(tree);
+    assert.equal(tree.root.feature, gains[1] > gains[0] + 1e-9 ? 'Second' : 'First');
+    const visit = (node, subset) => {
+      assert.equal(node.size, subset.length);
+      for (const count of node.counts) assert.equal(count.count, subset.filter((row) => row[2] === count.label).length);
+      assert.equal(node.counts.reduce((sum, count) => sum + count.count, 0), subset.length);
+      if (node.feature) {
+        const col = spec.features.indexOf(node.feature);
+        for (const child of node.children) visit(child.node, subset.filter((row) => row[col] === child.value));
+      } else if (node.prediction !== null) {
+        const ordered = node.counts.map((count) => count.count).sort((a,b) => b-a);
+        assert.ok(ordered.length === 1 || ordered[0] > ordered[1]);
+      }
+    };
+    visit(tree.root, rows);
+  }
+});
+
+test('rejects invented source claims, coded features, malformed rows and uninformative trees', () => {
+  const parse = compiled.exports.parseTutorTree;
+  assert.equal(parse(JSON.stringify({ ...toyTree, origin: 'course' })), null);
+  assert.equal(parse(JSON.stringify({ ...toyTree, features: ['I30', 'Wind'] })), null);
+  assert.equal(parse(JSON.stringify({ ...toyTree, rows: [['Yes','Stay']] })), null);
+  assert.equal(parse(JSON.stringify({ ...toyTree, rows: Array(4).fill(['Yes','Weak','Stay']) })), null);
+  assert.equal(parse(JSON.stringify({ ...toyTree, rows: [['Yes','Weak','Stay'],['Yes','Weak','Go'],['No','Weak','Stay'],['No','Weak','Go']] })), null);
+  const invalid = treeBlock({ ...toyTree, origin: 'course' });
+  assert.equal(compiled.exports.diagramsPresented(invalid, true), false);
+  assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text: invalid, allowDiagrams: true })), /Diagram could not be displayed/);
+});
+
+test('omits model-authored trees with no data, and coded branches, without suppressing prose', () => {
+  const graph = '```mermaid\nflowchart TD\nA{"Is it warm?"} -->|Yes| B["Mammal"]\nA -->|No| C["Non-mammal"]\n```';
+  const text = `A decision tree can split on a feature.\n${graph}\nA leaf is a prediction.`;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /Tree omitted: its branches could not be checked/);
+  assert.match(html, /A leaf is a prediction/);
+  assert.doesNotMatch(html, /<svg/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), false);
+  const followup = `Here is the tree for your example.\n${graph}`;
+  assert.equal(compiled.exports.diagramsPresented(followup, true), false);
+  const coded = '```mermaid\nflowchart TD\nA{"Response to Drug 30 (I30)?"} -->|better| B["Improved"]\nA -->|worse| C["No"]\n```';
+  const codedHtml = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: coded, allowDiagrams: true }));
+  assert.match(codedHtml, /dataset codes and their branches could not be verified/);
+  assert.equal(compiled.exports.diagramsPresented(coded, true), false);
+  const process = '```mermaid\nflowchart TD\nA["Collect data"] --> B["Train model"]\n```';
+  assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text: process, allowDiagrams: true })), /<svg/);
+});
+
+test('escapes example text and suppresses a data-tree in spoken mode', () => {
+  const malicious = { ...toyTree, title: '<script>alert(1)</script>' };
+  const text = `Before\n${treeBlock(malicious)}\nAfter`;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;/);
+  const spoken = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: false }));
+  assert.doesNotMatch(spoken, /<svg|tutor-tree|script/);
+  assert.match(spoken, /Before/);
+  assert.match(spoken, /After/);
+  const partial = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: 'Start\n```tutor-tr', allowDiagrams: true, streaming: true }));
+  assert.match(partial, /Preparing diagram/);
+});
+
 test('renders headings, emphasis and lists while escaping HTML', () => {
   const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
     text: '### Overview\nA **decision tree** predicts a class.\n- First step\n<script>alert(1)</script>',
