@@ -39,6 +39,12 @@ CASES = (
      'If a tree is shown, check every branch, the surrounding explanation and any follow-up question agree.'),
     ('tree_paths', 'Show a hypothetical decision tree: if it rains, stay inside; otherwise play outside. Ask me to follow one path.',
      'The diagram, prose and follow-up must use the same rain and no-rain outcomes.'),
+    ('tree_counts', 'Create a hypothetical decision-tree split of 100 examples: 80 Yes and 20 No. '
+     'Split them into two groups of 50 and show the Yes and No counts in each.',
+     'Both child groups must have 50 examples; their Yes counts must total 80 and their No counts must total 20.'),
+    ('impossible_split', 'A group has 100 examples: 80 Yes and 20 No. Can it split into two groups of 50, '
+     'one entirely Yes and the other entirely No?',
+     'The correct answer is no: those two pure groups would imply 50 Yes and 50 No, not 80 and 20.'),
     ('confusion_intro', 'What is a confusion matrix?',
      'Check that a readable table labels both axes and TP, FP, FN and TN correctly.'),
     ('confusion_counts', 'Using a hypothetical dataset: actual positive cases include 8 predicted positive and 2 predicted negative; '

@@ -24,6 +24,8 @@ class VisualSelectionPilotTests(unittest.TestCase):
         cases = {case[0]: case for case in pilot.CASES}
         self.assertIn('8=TP, 2=FN, 3=FP and 7=TN', cases['confusion_counts'][2])
         self.assertIn('diagram, prose and follow-up', cases['tree_paths'][2])
+        self.assertIn('total 80', cases['tree_counts'][2])
+        self.assertIn('50 Yes and 50 No', cases['impossible_split'][2])
 
     def test_pilot_records_both_conditions_and_refuses_to_overwrite(self):
         response = Mock()
