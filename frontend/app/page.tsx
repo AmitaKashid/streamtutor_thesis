@@ -70,6 +70,7 @@ interface SourceItem {
   snippet?: string;
   score?: number;
   score_kind?: string;
+  selection_reason?: string;
   source_pdf?: string;
   pdf_page?: number;
   overlay_pages?: number[];
@@ -136,7 +137,7 @@ type ServerEvent =
   | { type: "thinking_preview"; turn_id: string; seconds: number }
   | { type: "llm_answer_progress"; turn_id: string; seconds: number }
   | { type: "assistant_done"; turn_id?: string }
-  | { type: "sources"; data: SourceItem[] }
+  | { type: "sources"; data: SourceItem[]; status?: string }
   | { type: "metrics"; turn_id: string; data: MetricState }
   | { type: "context_cleared" | "context_clear_rejected" }
   | { type: "captured_text"; text: string }
@@ -314,6 +315,7 @@ function useTutorSocket(url: string) {
   };
   const [messages, setMessages] = useState<Message[]>([]);
   const [sources, setSources] = useState<SourceItem[]>([]);
+  const [sourceStatus, setSourceStatus] = useState("");
   const [metrics, setMetrics] = useState<MetricState>({});
   const [metricHistory, setMetricHistory] = useState<TurnMetricRecord[]>([]);
   const [capturedText, setCapturedText] = useState("");
@@ -538,6 +540,8 @@ function useTutorSocket(url: string) {
             return;
           }
           if (data.type === "tutor_turn_started") {
+            setSources([]);
+            setSourceStatus("");
             setGenerationNotice(null);
             // Never mark the prior turn delivered when a new turn starts.
             if (playbackTurnIdRef.current &&
@@ -805,6 +809,7 @@ function useTutorSocket(url: string) {
 
           if (data.type === "sources") {
             setSources(data.data || []);
+            setSourceStatus(data.status || "ready");
             return;
           }
 
@@ -898,6 +903,7 @@ function useTutorSocket(url: string) {
     unlockPlayback,
     messages,
     sources,
+    sourceStatus,
     metrics,
     metricHistory,
     setMetrics,
@@ -1927,7 +1933,7 @@ function LatencyCharts({ metrics, history }: { metrics: MetricState; history: Tu
   );
 }
 
-function SourcesPanel({ sources }: { sources: SourceItem[] }) {
+function SourcesPanel({ sources, status }: { sources: SourceItem[]; status: string }) {
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-blue-700">
@@ -1936,13 +1942,15 @@ function SourcesPanel({ sources }: { sources: SourceItem[] }) {
       <div className="space-y-3">
         {sources.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
-            Retrieved slides will appear here when RAG is enabled.
+            {status === "low_support" ? "No clear match was found in the course slides. The answer may use general knowledge." : "Retrieved slides will appear here when RAG is enabled."}
           </div>
         ) : (
           sources.map((source) => (
             <div key={source.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
               <div className="font-semibold text-slate-900">{source.title}</div>
               {source.subtitle ? <div className="mt-1 text-xs font-semibold text-blue-700">{source.subtitle}</div> : null}
+              {source.selection_reason === "comparison" ? <div className="mt-1 text-xs text-slate-600">Selected to cover one side of the comparison</div> : null}
+              {source.selection_reason === "introductory_example" ? <div className="mt-1 text-xs text-slate-600">A reviewed example for this topic</div> : null}
               {source.snippet ? <p className="mt-2 text-sm leading-6 text-slate-600">{source.snippet}</p> : null}
               {source.source_pdf && typeof source.pdf_page === "number" && source.pdf_page > 0 ? (
                 <a
@@ -1972,7 +1980,7 @@ function SourcesPanel({ sources }: { sources: SourceItem[] }) {
               ) : null}
               {typeof source.score === "number" ? (
                 <div className="mt-2 text-xs text-slate-500">
-                  {source.score_kind === "rrf" ? "Rank-fusion score" : "Similarity score"}: {source.score.toFixed(4)}
+                  {source.score_kind === "rrf" ? "Relative rank score (not confidence)" : "Similarity score (not confidence)"}: {source.score.toFixed(4)}
                 </div>
               ) : null}
             </div>
@@ -1995,6 +2003,7 @@ export default function Page() {
     unlockPlayback,
     messages,
     sources,
+    sourceStatus,
     metrics,
     metricHistory,
     setMetrics,
@@ -2501,7 +2510,7 @@ export default function Page() {
 
           <MetricsTable history={metricHistory} />
 
-          <SourcesPanel sources={sources} />
+          <SourcesPanel sources={sources} status={sourceStatus} />
         </div>
       </div>
     </div>

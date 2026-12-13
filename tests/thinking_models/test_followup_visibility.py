@@ -11,12 +11,15 @@ from prompts.registry import compose_prompt
 
 
 class FollowupVisibilityTests(unittest.TestCase):
-    def run_turn(self, memory, *, transcript='Explain with example', interruption=None, source_hits=None, source_context=''):
+    def run_turn(self, memory, *, transcript='Explain with example', interruption=None, source_hits=None, source_context='', support_status=None):
         queries, prompts, events = [], [], []
 
         class Retriever:
             def retrieve(self, query, top_k):
                 queries.append((query, top_k))
+                if support_status:
+                    from rag.rag_retrieve import RagHits
+                    return RagHits(source_hits or [], support_status=support_status)
                 return list(source_hits or [])
             def format_context(self, hits):
                 return source_context
@@ -42,6 +45,13 @@ class FollowupVisibilityTests(unittest.TestCase):
             pipeline_active=active, judge=None, conversation_memory=memory,
             interruption_text=interruption, event_cb=events.append)
         return queries[0][0], prompts[0], events
+
+    def test_low_support_status_reaches_prompt_and_frontend_without_blocking_answer(self):
+        _, prompt, events = self.run_turn(load_memory_class()(), transcript='How to bake a cake?',
+                                         support_status='low_support')
+        self.assertIn('No clear match was found in the course slides', prompt)
+        self.assertIn({'type': 'sources', 'status': 'low_support', 'data': []}, events)
+        self.assertTrue(any(event.get('type') == 'text_complete' for event in events))
 
     def test_followup_uses_existing_retriever_with_visible_user_topic(self):
         memory = load_memory_class()()

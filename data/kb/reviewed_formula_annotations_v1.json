@@ -1,0 +1,33 @@
+{
+  "schema": "reviewed-slide-annotations-v1",
+  "annotations": [
+    {
+      "slide_id": "1_Classification_Unit_NB_S006",
+      "source_pdf": "1_Classification_Unit_NB.pdf",
+      "pdf_page": 6,
+      "pdf_sha256": "5de50252ef5338513260047ee48d0719610ffcf836d5c192dc634fc406d89772",
+      "text": "[Reviewed visual formula transcription, PDF page 6] Bayes' theorem is P(H|E) = P(E|H) P(H) / P(E), for P(E) > 0. Under conditional independence of E_1,...,E_n given H, P(E|H) = product_i P(E_i|H). The original PDF is authoritative for the displayed equation."
+    },
+    {
+      "slide_id": "1_Classification_Unit_NB_S009",
+      "source_pdf": "1_Classification_Unit_NB.pdf",
+      "pdf_page": 9,
+      "pdf_sha256": "5de50252ef5338513260047ee48d0719610ffcf836d5c192dc634fc406d89772",
+      "text": "[Reviewed visual formula transcription, PDF page 9] P(H|E) = P(E|H) P(H) / P(E) = (product_i P(E_i|H)) P(H) / P(E), for P(E) > 0 and conditional independence given H. [Mathematical clarification, not a quotation from the slide] The slide also says all attributes contribute equally. Conditional independence does not imply equal predictive importance: different features can have different likelihood ratios. The assumption is statistical, not a claim of causation."
+    },
+    {
+      "slide_id": "1_Classification_Unit_DTs_S030",
+      "source_pdf": "1_Classification_Unit_DTs.pdf",
+      "pdf_page": 30,
+      "pdf_sha256": "2e3dd2afa19e3b8f8e8c62966a5f076f5b5a06849b30afd085cea3c3ecd88a18",
+      "text": "[Reviewed visual formula transcription, PDF page 30] For node v split into children u using attribute a: information gain = entropy(v) - sum over u of (|u| / |v|) entropy(u). Intrinsic information = -sum over u of (|u| / |v|) log(|u| / |v|). Gain ratio = information gain / intrinsic information, when the denominator is nonzero. The original PDF is authoritative for the displayed equations."
+    },
+    {
+      "slide_id": "1_Classification_Unit_DTs_S004",
+      "source_pdf": "1_Classification_Unit_DTs.pdf",
+      "pdf_page": 4,
+      "pdf_sha256": "2e3dd2afa19e3b8f8e8c62966a5f076f5b5a06849b30afd085cea3c3ecd88a18",
+      "text": "[Clarification about the illustrated example, not a quotation from the slide] This is a simplified classification tree for illustration, not a universal biological rule; some mammals lay eggs."
+    }
+  ]
+}

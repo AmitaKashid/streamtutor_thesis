@@ -75,6 +75,23 @@ class SlideAwareRetrieverTests(unittest.TestCase):
         self.assertEqual(retriever.retrieve('  '),[])
         with self.assertRaises(ValueError): retriever.retrieve('bayes',0)
 
+    def test_reviewed_annotations_are_bound_to_source_and_checksum(self):
+        note_file = self.path / 'notes.json'
+        note = {'slide_id':'s2', 'source_pdf':'course.pdf', 'pdf_page':2,
+                'pdf_sha256':hashlib.sha256(self.pdf.read_bytes()).hexdigest(),
+                'text':'[Reviewed formula] P(H|E) = P(E|H)P(H) / P(E)'}
+        note_file.write_text(json.dumps({'schema':'reviewed-slide-annotations-v1',
+                                         'annotations':[note]}), encoding='utf-8')
+        cfg = yaml.safe_load(self.config.read_text(encoding='utf-8'))
+        cfg['reviewed_annotations_path'] = str(note_file)
+        cfg['reviewed_annotations_sha256'] = hashlib.sha256(note_file.read_text(encoding='utf-8').encode()).hexdigest()
+        self.config.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+        retriever = RagRetriever(str(self.config))
+        self.assertIn('[Reviewed formula]', retriever.format_context(retriever.retrieve('bayes theorem', 2)))
+        note_file.write_text(note_file.read_text(encoding='utf-8') + ' ', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, 'annotations checksum mismatch'):
+            RagRetriever(str(self.config))
+
     def test_changed_pdf_is_rejected_before_model_load(self):
         self.pdf.write_bytes(b'different PDF')
         with self.assertRaisesRegex(RuntimeError,'source PDF changed'):

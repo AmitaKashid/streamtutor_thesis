@@ -12,3 +12,12 @@ rrf_depth: 20
 top_k: 3
 device: "auto"
 max_context_chars: 6000
+
+# Source-bound annotations are independently verified before loading.
+reviewed_annotations_path: "data/kb/reviewed_formula_annotations_v1.json"
+reviewed_annotations_sha256: "7b91ee4dafbc19c8f731c24938124ccb1febed20029772fdee0ed6fbbf459e70"
+
+# Experimental, deliberately narrow guard: with very low dense similarity AND
+# weak lexical coverage, omit course context and disclose uncertainty. This is
+# not calibrated confidence; set false to always return ranked slides.
+cautious_low_support_gate: true

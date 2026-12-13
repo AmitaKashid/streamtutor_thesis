@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -17,7 +18,8 @@ import numpy as np
 import yaml
 from sentence_transformers import SentenceTransformer
 
-from rag.hybrid_retrieval import BM25, reciprocal_rank_fusion
+from rag.hybrid_retrieval import BM25, reciprocal_rank_fusion, terms
+from rag.query_planner import comparison_parts
 
 
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
@@ -59,6 +61,16 @@ class RagHit:
     reviewed_note: str = ''
     source_text: str = ''
     overlay_pages: tuple[int, ...] = ()
+    annotations: tuple[str, ...] = ()
+    selection_reason: str = ''
+
+
+class RagHits(list):
+    """A per-request result; do not keep query/status on a shared retriever."""
+    def __init__(self, iterable=(), *, query='', support_status='ready'):
+        super().__init__(iterable)
+        self.query = query
+        self.support_status = support_status
 
 
 class RagRetriever:
@@ -115,6 +127,25 @@ class RagRetriever:
             self.rrf_depth = int(cfg.get('rrf_depth', 20))
             if self.rrf_constant <= 0 or self.rrf_depth <= 0:
                 raise ValueError('RRF settings must be positive')
+            self.annotations = {}
+            annotations_path = cfg.get('reviewed_annotations_path')
+            if annotations_path:
+                annotation_file = Path(annotations_path)
+                if _sha256_text(annotation_file) != cfg['reviewed_annotations_sha256']:
+                    raise ValueError('reviewed annotations checksum mismatch')
+                document = json.loads(annotation_file.read_text(encoding='utf-8'))
+                if document.get('schema') != 'reviewed-slide-annotations-v1':
+                    raise ValueError('unsupported reviewed annotations schema')
+                by_id = {row['slide_id']: row for row in rows}
+                for note in document['annotations']:
+                    row = by_id[note['slide_id']]
+                    if (row['source_pdf'] != note['source_pdf'] or row['pdf_page'] != note['pdf_page']
+                            or manifest['documents'].get(note['source_pdf']) != note['pdf_sha256']
+                            or not isinstance(note['text'], str) or not note['text'].strip()):
+                        raise ValueError('reviewed annotation does not match its source')
+                    self.annotations.setdefault(note['slide_id'], []).append(note['text'])
+            # This cautious heuristic is experimental, not a relevance score.
+            self.support_gate = bool(cfg.get('cautious_low_support_gate', False))
             revision = manifest['embedding_revision']
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise RuntimeError(
@@ -146,25 +177,73 @@ class RagRetriever:
         k = self.top_k if top_k is None else int(top_k)
         if k <= 0:
             raise ValueError('top_k must be positive')
-        text = self.query_prefix + query if self.mode == 'hybrid' else query
-        qv = self.embedder.encode([text], convert_to_numpy=True, normalize_embeddings=True).astype(np.float32)[0]
-        if self.vecs.shape[1] != qv.shape[0]:
+        parts = comparison_parts(query) if self.mode == 'hybrid' and k >= 2 else None
+        questions = [query] + ([f'What is {part}?' for part in parts] if parts else [])
+        texts = [self.query_prefix + q if self.mode == 'hybrid' else q for q in questions]
+        encoded = self.embedder.encode(texts, convert_to_numpy=True, normalize_embeddings=True).astype(np.float32)
+        if self.vecs.shape[1] != encoded.shape[1]:
             raise RuntimeError('Query embedding does not match the RAG index dimensions')
-        scores = self.vecs @ qv
+        scores = self.vecs @ encoded[0]
         dense = np.argsort(-scores, kind='stable').tolist()
         if self.mode == 'hybrid':
-            ranked = reciprocal_rank_fusion(dense, self.lexical.rank(query),
-                                            constant=self.rrf_constant, depth=self.rrf_depth)
+            def low_support(q, max_cosine):
+                words = set(terms(q))
+                matched = sum(word in self.lexical.postings for word in words)
+                return (len(words) >= 2 and max_cosine < 0.50 and matched / len(words) <= 0.34)
+
+            if self.support_gate and not parts and low_support(query, float(scores.max())):
+                return RagHits(query=query, support_status='low_support')
+            def ranking(q, vector):
+                ordered = np.argsort(-(self.vecs @ vector), kind='stable').tolist()
+                return reciprocal_rank_fusion(ordered, self.lexical.rank(q),
+                                              constant=self.rrf_constant, depth=self.rrf_depth)
+            ranked = ranking(query, encoded[0])
+            choices = []
+            if parts:
+                for part, subquery, vector in zip(parts, questions[1:], encoded[1:]):
+                    if low_support(part, float((self.vecs @ vector).max())):
+                        choices = []
+                        break
+                    subranked = ranking(subquery, vector)
+                    candidate = next(((j, score, 'comparison') for j, score in subranked
+                                      if all(j != chosen[0] for chosen in choices)), None)
+                    if candidate:
+                        choices.append(candidate)
+            for j, score in ranked:
+                if len(choices) >= k:
+                    break
+                if all(j != chosen[0] for chosen in choices):
+                    choices.append((j, score, ''))
+            # For a short introductory question, use one slot for a reviewed
+            # diagram from the leading source when it is already in the fused
+            # candidate pool and shares a topic term. Never replace the first
+            # two results or apply this rule to comparisons.
+            if (not parts and k >= 3 and len(choices) >= 3
+                    and len(terms(query)) <= 5
+                    and re.match(r"^\s*(?:what\s+(?:is|are)|what's|define|explain)\b", query, re.I)):
+                head_pdf = self.rows[choices[0][0]]['source_pdf']
+                query_words = set(terms(query))
+                example = next(((j, score, 'introductory_example') for j, score in ranked
+                                if self.rows[j]['source_pdf'] == head_pdf
+                                and self.rows[j].get('reviewed_note', '').startswith('Diagram ')
+                                and query_words.intersection(terms(self.rows[j]['index_text']))
+                                and all(j != chosen[0] for chosen in choices[:2])), None)
+                if example:
+                    choices = [choice for choice in choices if choice[0] != example[0]]
+                    choices.insert(2, example)
+                    choices = choices[:k]
             hits = []
-            for j, score in ranked[:k]:
+            for j, score, reason in choices[:k]:
                 row = self.rows[j]
                 hits.append(RagHit(score=score, score_kind='rrf', slide_id=row['slide_id'],
                                    lecture_id=row['lecture_id'], slide_number=row['pdf_page'],
                                    title=row['title'], source_pdf=row['source_pdf'], text=row['context_text'],
                                    reviewed_note=row.get('reviewed_note', ''),
                                    source_text=self.slide_text_map.get(row['slide_id'], ''),
-                                   overlay_pages=tuple(row.get('overlay_pages', ()))))
-            return hits
+                                   overlay_pages=tuple(row.get('overlay_pages', ())),
+                                   annotations=tuple(self.annotations.get(row['slide_id'], ())),
+                                   selection_reason=reason))
+            return RagHits(hits, query=query)
         hits = []
         for j in dense[:min(k, len(dense))]:
             sid = str(self.slide_ids[j])
@@ -176,6 +255,9 @@ class RagRetriever:
         return hits
 
     def format_context(self, hits: List[RagHit]) -> str:
+        if getattr(self, 'mode', 'dense') == 'hybrid':
+            from rag.context_packer import pack_context
+            return pack_context(hits, self.max_context_chars, getattr(hits, 'query', ''))
         from rag.reviewed_tables import reviewed_table_note
         blocks = []
         warning = (
