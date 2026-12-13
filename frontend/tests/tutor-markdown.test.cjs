@@ -218,6 +218,60 @@ test('uses decision shapes for question branches and rejects duplicate or partly
   assert.ok(parse('flowchart TD\nA["Start"] --> B["Path one"]\nA --> C["Path two"]'));
 });
 
+test('omits the reported repeated-question diagram without discarding its surrounding answer', () => {
+  const source = [
+    'flowchart TD',
+    'A{"Start: Is it Sunny?"} -->|Yes| B{"Is it Humid?"}',
+    'A -->|No| C["Play Tennis?"]',
+    'B -->|Yes| D["Don\'t Play"]',
+    'B -->|No| E["Play Tennis"]',
+    'C --> F["Play Tennis"]',
+  ].join('\n');
+  const text = `Before the diagram.\n\`\`\`mermaid\n${source}\n\`\`\`\nThe rest of the answer.`;
+  assert.equal(compiled.exports.parseTutorFlowchart(source), null);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /Before the diagram/);
+  assert.match(html, /The rest of the answer/);
+  assert.match(html, /Diagram omitted: a question repeats its only outcome/);
+  assert.doesNotMatch(html, /<svg/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), false);
+});
+
+test('retains distinct paths that happen to share an outcome', () => {
+  const source = [
+    'flowchart TD',
+    'A{"Is feature high?"} -->|Yes| B{"Is feature stable?"}',
+    'A -->|No| C["Class A"]',
+    'B -->|Yes| D["Class B"]',
+    'B -->|No| E["Class A"]',
+  ].join('\n');
+  const diagram = compiled.exports.parseTutorFlowchart(source);
+  assert.ok(diagram);
+  assert.equal(diagram.nodes.filter((node) => node.label === 'Class A').length, 2);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
+    text: `\`\`\`mermaid\n${source}\n\`\`\``, allowDiagrams: true,
+  }));
+  assert.match(html, /<svg/);
+  assert.match(html, /Is feature high\? — Yes → Is feature stable\? — No → Class A/);
+  assert.match(html, /Is feature high\? — No → Class A/);
+  assert.match(html, /Diamonds mark decisions; tinted boxes mark end points/);
+  assert.match(html, /fill="#f0fdfa" stroke="#0f766e"/);
+});
+
+test('limits the quality gate to the specific ambiguous pattern and copied template', () => {
+  const parse = compiled.exports.parseTutorFlowchart;
+  assert.ok(parse('flowchart TD\nA["Data"] --> B["Data"]'));
+  assert.ok(parse('flowchart TD\nA{"Play tennis?"} -->|Yes| B["Play tennis"]'));
+  assert.ok(parse('flowchart TD\nA{"Play tennis?"} --> B["Do not play tennis"]'));
+  assert.equal(parse('flowchart TD\nA{"  PLAY tennis? "} --> B["Play Tennis."]'), null);
+  const template = 'flowchart TD\nA{"Question?"} -->|Yes| B["Outcome one"]\nA -->|No| C["Outcome two"]';
+  assert.equal(parse(template), null);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
+    text: `\`\`\`mermaid\n${template}\n\`\`\``, allowDiagrams: true,
+  }));
+  assert.match(html, /Diagram omitted: its labels are only template placeholders/);
+});
+
 test('keeps short sequences at a compact intrinsic size', () => {
   const source = 'flowchart TD\nA["Learn probabilities"] --> B["Classify a new item"]';
   const diagram = compiled.exports.parseTutorFlowchart(source);

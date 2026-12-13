@@ -167,7 +167,7 @@ type DiagramEdge = { from: string; to: string; label: string };
 type Diagram = { nodes: DiagramNode[]; edges: DiagramEdge[]; width: number; height: number; layout: "horizontal" | "vertical" };
 const MAX_DIAGRAM_CHARS = 4096;
 
-export function parseTutorFlowchart(source: string): Diagram | null {
+function buildTutorFlowchart(source: string): Diagram | null {
   if (!source || source.length > MAX_DIAGRAM_CHARS) return null;
   const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length < 2 || lines.length > 30 || !/^(?:flowchart|graph)\s+(?:TD|TB)\s*;?$/i.test(lines[0])) return null;
@@ -265,6 +265,33 @@ export function parseTutorFlowchart(source: string): Diagram | null {
     layout: horizontal ? "horizontal" : "vertical" };
 }
 
+type DiagramIssue = "repeated-question" | "template-placeholders";
+
+function flowchartQualityIssue(diagram: Diagram): DiagramIssue | null {
+  const normalize = (label: string) => label.normalize("NFKC").trim().toLowerCase()
+    .replace(/[?!.,:;…]+$/u, "").trim().replace(/\s+/g, " ");
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const outgoing = new Map(diagram.nodes.map((node) => [node.id, 0]));
+  for (const edge of diagram.edges) outgoing.set(edge.from, outgoing.get(edge.from)! + 1);
+  for (const edge of diagram.edges) {
+    const from = byId.get(edge.from)!, to = byId.get(edge.to)!;
+    const fromLabel = normalize(from.label);
+    // A question with one unlabeled edge to an identical terminal outcome
+    // adds no visible decision. Do not silently rewrite what the model said.
+    if (outgoing.get(from.id) === 1 && outgoing.get(to.id) === 0 && !edge.label &&
+        /\?\s*$/.test(from.label) && fromLabel && fromLabel === normalize(to.label)) return "repeated-question";
+  }
+  const labels = new Set(diagram.nodes.map((node) => normalize(node.label)));
+  if (diagram.nodes.length === 3 && diagram.edges.length === 2 &&
+      ["question", "outcome one", "outcome two"].every((label) => labels.has(label))) return "template-placeholders";
+  return null;
+}
+
+export function parseTutorFlowchart(source: string): Diagram | null {
+  const diagram = buildTutorFlowchart(source);
+  return diagram && !flowchartQualityIssue(diagram) ? diagram : null;
+}
+
 type ScatterChart = { type: "scatter"; title: string; x: string; y: string; data: [number, number][] };
 type BarChart = { type: "bar"; title: string; x: string; y: string; data: [string, number][] };
 type TutorChart = ScatterChart | BarChart;
@@ -332,6 +359,32 @@ function diagramLines(label: string): string[] {
   return result;
 }
 
+// Text alternatives describe complete paths using the same nodes and edges;
+// they do not infer conditions or alter the model-provided diagram.
+function diagramPaths(diagram: Diagram): string[] | null {
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const targets = new Set(diagram.edges.map((edge) => edge.to));
+  const root = diagram.nodes.find((node) => !targets.has(node.id));
+  if (!root) return null;
+  const paths: string[] = [];
+  let overflow = false;
+  const visit = (id: string, text: string) => {
+    if (overflow) return;
+    const edges = diagram.edges.filter((edge) => edge.from === id);
+    if (!edges.length) {
+      if (paths.length === 12) overflow = true;
+      else paths.push(text);
+      return;
+    }
+    for (const edge of edges) {
+      const step = edge.label ? ` — ${edge.label} → ` : " → ";
+      visit(edge.to, text + step + byId.get(edge.to)!.label);
+    }
+  };
+  visit(root.id, root.label);
+  return overflow ? null : paths;
+}
+
 function TutorDiagram({ diagram }: { diagram: Diagram }) {
   const id = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
@@ -339,6 +392,9 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
     const from = byId.get(edge.from)!.label, to = byId.get(edge.to)!.label;
     return `${from}${edge.label ? `, ${edge.label},` : ""} leads to ${to}.`;
   });
+  const paths = diagramPaths(diagram) || description;
+  const outgoing = new Set(diagram.edges.map((edge) => edge.from));
+  const hasDecision = diagram.nodes.some((node) => node.shape === "decision" && diagramLines(node.label).length <= 2);
   return <figure className="my-4 w-fit max-w-full rounded-xl border border-blue-100 bg-blue-50/40 p-3">
     <div className="overflow-x-auto" tabIndex={0} aria-label="Scrollable diagram">
       <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${diagram.width} ${diagram.height}`}
@@ -363,9 +419,12 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
         {diagram.nodes.map((node) => {
           const lines = diagramLines(node.label);
           const lineHeight = lines.length > 4 ? 11 : 14;
+          const decision = node.shape === "decision" && lines.length <= 2;
+          const endpoint = !outgoing.has(node.id) && !decision;
           return <g key={node.id}>
-            {node.shape === "decision" && lines.length <= 2 ? <path d={`M ${node.x} ${node.y-34} L ${node.x+94} ${node.y} L ${node.x} ${node.y+34} L ${node.x-94} ${node.y} Z`} fill="#eff6ff" stroke="#2563eb" strokeWidth="1.5" />
-              : <rect x={node.x-86} y={node.y-34} width="172" height="68" rx={node.shape === "round" ? "30" : "12"} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />}
+            <title>{`${decision ? "Decision" : endpoint ? "End point" : "Step"}: ${node.label}`}</title>
+            {decision ? <path d={`M ${node.x} ${node.y-34} L ${node.x+94} ${node.y} L ${node.x} ${node.y+34} L ${node.x-94} ${node.y} Z`} fill="#eff6ff" stroke="#2563eb" strokeWidth="1.5" />
+              : <rect x={node.x-86} y={node.y-34} width="172" height="68" rx={node.shape === "round" ? "30" : "12"} fill={endpoint ? "#f0fdfa" : "#fff"} stroke={endpoint ? "#0f766e" : "#64748b"} strokeWidth="1.5" />}
             <text x={node.x} y={node.y - (lines.length - 1) * lineHeight / 2 + 4} textAnchor="middle" fontSize={lines.length > 4 ? 10 : 12} fill="#0f172a">
               {lines.map((line, index) => <tspan key={index} x={node.x} dy={index ? lineHeight : 0}>{line}</tspan>)}
             </text>
@@ -374,8 +433,9 @@ function TutorDiagram({ diagram }: { diagram: Diagram }) {
       </svg>
     </div>
     <figcaption className="mt-2 text-xs font-medium text-slate-600">Explanation diagram</figcaption>
+    {hasDecision ? <p className="mt-1 text-xs text-slate-600">Diamonds mark decisions; tinted boxes mark end points.</p> : null}
     <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer">Diagram as text</summary>
-      <ul className="mt-2 list-disc pl-5">{description.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      <ul className="mt-2 list-disc pl-5">{paths.map((item, index) => <li key={index}>{item}</li>)}</ul>
     </details>
   </figure>;
 }
@@ -472,10 +532,12 @@ function TutorChartGraphic({ chart }: { chart: TutorChart }) {
   </figure>;
 }
 
-function UnavailableDiagram({ source, pending }: { source: string; pending: boolean }) {
+function UnavailableDiagram({ source, pending, issue }: { source: string; pending: boolean; issue?: DiagramIssue | null }) {
   if (pending) return <div role="status" className="my-3 text-xs text-slate-500">Preparing diagram…</div>;
   return <div className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-    <p>Diagram could not be displayed.</p>
+    <p>{issue === "repeated-question" ? "Diagram omitted: a question repeats its only outcome."
+      : issue === "template-placeholders" ? "Diagram omitted: its labels are only template placeholders."
+      : "Diagram could not be displayed."}</p>
     <details className="mt-2"><summary className="cursor-pointer">Show diagram source</summary>
       <pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{source.slice(0, MAX_DIAGRAM_CHARS)}</pre>
     </details>
@@ -636,10 +698,12 @@ export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }
         if (allowDiagrams) {
           const diagramSource = content.join("\n");
           const complete = index < lines.length;
-          const diagram = complete && languageToken === "mermaid" ? parseTutorFlowchart(diagramSource) : null;
+          const rawDiagram = complete && languageToken === "mermaid" ? buildTutorFlowchart(diagramSource) : null;
+          const issue = rawDiagram ? flowchartQualityIssue(rawDiagram) : null;
+          const diagram = issue ? null : rawDiagram;
           const chart = complete && languageToken === "tutor-chart" ? parseTutorChart(diagramSource) : null;
           blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} /> : chart ? <TutorChartGraphic key={start} chart={chart} />
-            : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} />);
+            : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} issue={issue} />);
         }
       } else {
         blocks.push(<pre key={start} className="overflow-x-auto whitespace-pre rounded bg-slate-100 p-2"><code>{content.join("\n")}</code></pre>);
