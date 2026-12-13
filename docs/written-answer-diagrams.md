@@ -4,6 +4,8 @@ When Read aloud is off, the existing written-answer prompt lets the model includ
 
 The frontend renders supported completed Mermaid code fences as accessible SVG using React text nodes. The application does not inject model-provided HTML or execute diagram scripts, load remote resources, or depend on a hosted diagram service. A diagram has a text description, a keyboard-focusable scrolling region, and a “Diagram as text” expansion. Its current renderer intentionally supports only a bounded subset: a single connected top-to-bottom (`flowchart TD`/`TB`) acyclic graph, up to 10 nodes and 12 edges, at most four nodes per level, with simple rectangular, rounded, or decision nodes. Edges should use one `-->` per line and may have `|label|` branches. Node labels can be quoted or plain text. Styles, links, clicks, subgraphs, complex Mermaid syntax, crossing edges, and diagrams exceeding the bounds are rejected rather than being rendered incorrectly.
 
+Diagrams are displayed at their intrinsic size instead of being enlarged to fill the answer. Unlabeled two- and three-step chains use a compact horizontal layout; branching trees and labeled edges stay vertical. Wide diagrams scroll horizontally, preserving text size on narrow displays. The written prompt requests specific labels and explicit assumptions for hypothetical examples. These instructions encourage useful diagrams but cannot verify their educational value or factual correctness.
+
 For example:
 
 ````text
@@ -15,6 +17,8 @@ A -->|No| C["Leave the umbrella"]
 ````
 
 While a response is still arriving, the interface waits for the closing fence. If the diagram is incomplete, invalid, or unsupported when generation finishes, the prose remains available and an optional escaped source view is provided. A diagram is shown only when the message was generated in text mode **and** Read aloud is currently off. Turning Read aloud on hides earlier diagrams; turning it off restores diagrams from written turns. A spoken turn never gains a diagram just because the switch changes later.
+
+The model streams prose through the existing response path; rendering the diagram does not make a second model request or hold the earlier text for the diagram. Actual time to first token depends on the selected model, prompt, server and network; it must be measured on the target system. Compare several matched questions and the same model and settings using the existing LLM TTFT metric, including both warm and cold runs. No latency improvement is implied by a shorter instruction alone.
 
 The browser reports a written turn as fully delivered only when every diagram in it was visible and successfully rendered. Hidden, malformed, or incomplete diagrams are reported as not fully delivered to the existing evaluation coordinator; ordinary text turns retain their existing acknowledgement behavior. Conversation history may still contain the original generated Mermaid source for a written turn.
 

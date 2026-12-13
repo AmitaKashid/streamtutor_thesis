@@ -131,6 +131,46 @@ test('renders a small written decision tree with accessible labels and branches'
   assert.doesNotMatch(html, /```mermaid/);
 });
 
+test('keeps short sequences at a compact intrinsic size', () => {
+  const source = 'flowchart TD\nA["Learn probabilities"] --> B["Classify a new item"]';
+  const diagram = compiled.exports.parseTutorFlowchart(source);
+  assert.equal(diagram.layout, 'horizontal');
+  assert.deepEqual([diagram.width, diagram.height], [460, 80]);
+  assert.equal(diagram.nodes[0].y, diagram.nodes[1].y);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
+    text: `\`\`\`mermaid\n${source}\n\`\`\``, allowDiagrams: true,
+  }));
+  const svg = html.match(/<svg\b[^>]*>/)[0];
+  assert.match(svg, /width="460" height="80"/);
+  assert.doesNotMatch(svg, /width:100%|min-width/);
+  assert.match(html, /overflow-x-auto/);
+  assert.match(html, /Learn probabilities leads to Classify a new item/);
+});
+
+test('keeps branches and labeled paths readable without stretching wide graphs', () => {
+  const source = [
+    'flowchart TD',
+    'A{"A question?"} -->|Yes| B["First path"]',
+    'A -->|No| C["Second path"]',
+    'B --> D["First outcome"]',
+    'B --> E["Second outcome"]',
+    'C --> F["Third outcome"]',
+    'C --> G["Fourth outcome"]',
+  ].join('\n');
+  const diagram = compiled.exports.parseTutorFlowchart(source);
+  assert.equal(diagram.layout, 'vertical');
+  assert.deepEqual([diagram.width, diagram.height], [900, 344]);
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, {
+    text: `\`\`\`mermaid\n${source}\n\`\`\``, allowDiagrams: true,
+  }));
+  const svg = html.match(/<svg\b[^>]*>/)[0];
+  assert.match(svg, /width="900" height="344"/);
+  assert.match(html, /w-fit max-w-full/);
+  assert.match(html, /overflow-x-auto/);
+  assert.match(html, /A question\?, Yes, leads to First path/);
+  assert.doesNotMatch(svg, /width:100%|min-width/);
+});
+
 test('suppresses diagrams in speech mode and does not expose their source', () => {
   const text = 'Before\n```mermaid\nflowchart TD\nA["Secret node"] --> B["Outcome"]\n```\nAfter';
   const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: false }));

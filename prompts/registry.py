@@ -118,14 +118,13 @@ def compose_prompt(
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     delivery = {
         "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting. Do not output diagrams, diagram code, or Mermaid blocks.",
-        "written": ("This answer will be read on screen: use concise visual structure when it helps, including simple Markdown bullets, numbered steps or bold terms. "
-                    "When a small flowchart or branching tree truly helps explain the answer, you may add ONE optional diagram; otherwise use no diagram. "
-                    "The diagram must agree with the text, identify any hypothetical example, avoid inventing data, and not oversimplify factual claims. "
-                    "Never replace the explanation with the diagram. Use only a fenced mermaid flowchart TD, one arrow per line, at most eight nodes, with quoted labels. "
-                    "Use syntax like this exact structure, replacing the placeholder labels with relevant content:\n"
+        "written": ("Use concise Markdown. Add one flowchart only when it clarifies a process or decision; otherwise use no diagram. "
+                    "Never replace the explanation with the diagram. Use specific node labels and label decision branches. "
+                    "State assumptions for hypothetical examples; do not invent facts or present simplified rules as universal. "
+                    "Use a fenced mermaid flowchart TD, at most eight nodes, one arrow per line, with quoted node labels. Follow this template:\n"
                     "```mermaid\nflowchart TD\nA{\"Question?\"} -->|Yes| B[\"Outcome one\"]\nA -->|No| C[\"Outcome two\"]\n```\n"
-                    "Only use simple top-to-bottom, connected, non-cyclic flows; do not use styles, click actions, subgraphs, HTML, or chained arrows. "
-                    "If the idea cannot be expressed in that format, explain it in words instead."),
+                    "Use only connected, acyclic, top-to-bottom flows; no styles, links, subgraphs, HTML or chained arrows. "
+                    "If unsuitable, explain in words."),
     }[output_mode]
     parts.append("[OUTPUT FORMAT]\n" + delivery)
     parts.append("[ASSISTANT]\n")

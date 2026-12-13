@@ -12,6 +12,9 @@ class DiagramPromptTests(unittest.TestCase):
             self.assertIn('```mermaid', written)
             self.assertIn('otherwise use no diagram', written)
             self.assertIn('Never replace the explanation', written)
+            self.assertIn('label decision branches', written)
+            self.assertIn('State assumptions for hypothetical examples', written)
+            self.assertIn('do not invent facts', written)
 
     def test_written_custom_teaching_instructions_cannot_disable_output_rules(self):
         prompt = compose_prompt(style='socratic', user_query='Explain a tree', output_mode='written',
