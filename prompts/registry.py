@@ -117,8 +117,15 @@ def compose_prompt(
         guidance = _TURN_CUES[normalized_style] + "\n" + _EXAMPLE_CUES[example_context]
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     delivery = {
-        "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting.",
-        "written": "This answer will be read on screen: use concise visual structure when it helps, including simple Markdown bullets, numbered steps or bold terms.",
+        "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting. Do not output diagrams, diagram code, or Mermaid blocks.",
+        "written": ("This answer will be read on screen: use concise visual structure when it helps, including simple Markdown bullets, numbered steps or bold terms. "
+                    "When a small flowchart or branching tree truly helps explain the answer, you may add ONE optional diagram; otherwise use no diagram. "
+                    "The diagram must agree with the text, identify any hypothetical example, avoid inventing data, and not oversimplify factual claims. "
+                    "Never replace the explanation with the diagram. Use only a fenced mermaid flowchart TD, one arrow per line, at most eight nodes, with quoted labels. "
+                    "Use syntax like this exact structure, replacing the placeholder labels with relevant content:\n"
+                    "```mermaid\nflowchart TD\nA{\"Question?\"} -->|Yes| B[\"Outcome one\"]\nA -->|No| C[\"Outcome two\"]\n```\n"
+                    "Only use simple top-to-bottom, connected, non-cyclic flows; do not use styles, click actions, subgraphs, HTML, or chained arrows. "
+                    "If the idea cannot be expressed in that format, explain it in words instead."),
     }[output_mode]
     parts.append("[OUTPUT FORMAT]\n" + delivery)
     parts.append("[ASSISTANT]\n")

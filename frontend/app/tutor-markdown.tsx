@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { renderToString } from "katex";
 
 // Keep generated text as data. Only KaTeX's output, produced with untrusted
@@ -160,7 +160,179 @@ function inline(text: string, depth = 0): ReactNode[] {
   return nodes;
 }
 
-export function TutorMarkdown({ text }: { text: string }) {
+// A deliberately small flowchart subset. Model output is untrusted data: it is
+// parsed into bounded records and rendered by React, never inserted as HTML.
+type DiagramNode = { id: string; label: string; shape: "box" | "decision" | "round"; level: number; x: number; y: number };
+type DiagramEdge = { from: string; to: string; label: string };
+type Diagram = { nodes: DiagramNode[]; edges: DiagramEdge[]; width: number; height: number };
+const MAX_DIAGRAM_CHARS = 4096;
+
+export function parseTutorFlowchart(source: string): Diagram | null {
+  if (!source || source.length > MAX_DIAGRAM_CHARS) return null;
+  const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2 || lines.length > 30 || !/^(?:flowchart|graph)\s+(?:TD|TB)\s*;?$/i.test(lines[0])) return null;
+  const nodes = new Map<string, { id: string; label: string | null; shape: DiagramNode["shape"] }>();
+  const edges: DiagramEdge[] = [];
+  const parseNode = (input: string) => {
+    const match = input.trim().match(/^([A-Za-z][A-Za-z0-9_]{0,15})(?:\s*(?:\[([^\]\n]{1,74})\]|\{([^}\n]{1,74})\}|\(([^)\n]{1,74})\)))?$/);
+    if (!match) return null;
+    const raw = (match[2] || match[3] || match[4] || "").trim();
+    // Quoted and ordinary unquoted Mermaid labels are text, never markup.
+    const label = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+    const shape: DiagramNode["shape"] = match[3] ? "decision" : match[4] ? "round" : "box";
+    if (raw && (!label || label.length > 72 || label.includes('"') || /[\u0000-\u001f]/.test(label))) return null;
+    const old = nodes.get(match[1]);
+    if (old && label && old.label && (old.label !== label || old.shape !== shape)) return null;
+    nodes.set(match[1], { id: match[1], label: label || old?.label || null, shape: label ? shape : (old?.shape || "box") });
+    return match[1];
+  };
+  for (const raw of lines.slice(1)) {
+    const line = raw.replace(/;\s*$/, "");
+    const arrow = line.match(/^(.*?)\s*-->\s*(?:\|([^|\n]{1,30})\|\s*)?(.+?)\s*$/);
+    if (!arrow) {
+      if (!parseNode(line)) return null;
+      continue;
+    }
+    const from = parseNode(arrow[1]);
+    const to = parseNode(arrow[3]);
+    const label = (arrow[2] || "").trim();
+    if (!from || !to || from === to || /[\u0000-\u001f]/.test(label) ||
+        edges.some((e) => e.from === from && e.to === to)) return null;
+    edges.push({ from, to, label });
+  }
+  if (nodes.size < 2 || nodes.size > 10 || edges.length < 1 || edges.length > 12 ||
+      [...nodes.values()].some((node) => !node.label)) return null;
+  const incoming = new Map([...nodes.keys()].map((id) => [id, 0]));
+  const outgoing = new Map([...nodes.keys()].map((id) => [id, [] as string[]]));
+  for (const edge of edges) {
+    incoming.set(edge.to, incoming.get(edge.to)! + 1);
+    outgoing.get(edge.from)!.push(edge.to);
+  }
+  if ([...outgoing.values()].some((targets) => targets.length > 3)) return null;
+  const roots = [...nodes.keys()].filter((id) => incoming.get(id) === 0);
+  if (roots.length !== 1) return null;
+  const queue = [...roots];
+  const level = new Map<string, number>([[roots[0], 0]]);
+  const order: string[] = [];
+  while (queue.length) {
+    const id = queue.shift()!;
+    order.push(id);
+    for (const next of outgoing.get(id)!) {
+      level.set(next, Math.max(level.get(next) || 0, level.get(id)! + 1));
+      incoming.set(next, incoming.get(next)! - 1);
+      if (incoming.get(next) === 0) queue.push(next);
+    }
+  }
+  if (order.length !== nodes.size || edges.some((edge) => level.get(edge.to)! !== level.get(edge.from)! + 1)) return null;
+  const rows: string[][] = [];
+  for (const id of order) (rows[level.get(id)!] ||= []).push(id);
+  if (rows.length > 6 || rows.some((row) => row.length > 4)) return null;
+  // Avoid drawing crossing lines when the compact layout cannot represent a
+  // graph clearly. The explanation and source remain available instead.
+  for (let i = 0; i < edges.length; i++) for (let j = i + 1; j < edges.length; j++) {
+    const a = edges[i], b = edges[j];
+    if (level.get(a.from) !== level.get(b.from) || a.from === b.from || a.to === b.to) continue;
+    const sourceRow = rows[level.get(a.from)!], targetRow = rows[level.get(a.to)!];
+    if ((sourceRow.indexOf(a.from) - sourceRow.indexOf(b.from)) * (targetRow.indexOf(a.to) - targetRow.indexOf(b.to)) < 0) return null;
+  }
+  const columns = Math.max(...rows.map((row) => row.length));
+  const width = Math.max(220, columns * 220 + 20);
+  const positioned: DiagramNode[] = [];
+  for (const [depth, row] of rows.entries()) for (const [column, id] of row.entries()) {
+    const node = nodes.get(id)!;
+    positioned.push({ id, label: node.label!, shape: node.shape, level: depth,
+      x: (width - row.length * 220) / 2 + column * 220 + 110, y: 44 + depth * 150 });
+  }
+  return { nodes: positioned, edges, width, height: 100 + (rows.length - 1) * 150 };
+}
+
+// A delivery acknowledgement must not claim a hidden, invalid, or incomplete
+// diagram was presented. Ordinary code blocks are outside this check.
+export function diagramsPresented(text: string, allowDiagrams: boolean): boolean {
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const fence = lines[index].match(/^\s*(`{3,}|~{3,})/);
+    if (!fence) continue;
+    const language = lines[index].slice(lines[index].indexOf(fence[1]) + fence[1].length).trim().toLowerCase().split(/\s+/, 1)[0];
+    const marker = fence[1][0], minimum = fence[1].length;
+    const content: string[] = [];
+    while (++index < lines.length) {
+      const closing = lines[index].trim();
+      if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
+      content.push(lines[index]);
+    }
+    if (language === "mermaid" && (!allowDiagrams || index >= lines.length || !parseTutorFlowchart(content.join("\n")))) return false;
+  }
+  return true;
+}
+
+function diagramLines(label: string): string[] {
+  const result: string[] = [];
+  for (const word of label.split(/\s+/)) {
+    const pieces = word.match(/.{1,22}/gu) || [];
+    for (const piece of pieces) {
+      const last = result.length - 1;
+      if (last >= 0 && result[last].length + 1 + piece.length <= 22) result[last] += " " + piece;
+      else result.push(piece);
+    }
+  }
+  return result;
+}
+
+function TutorDiagram({ diagram }: { diagram: Diagram }) {
+  const id = useId().replace(/[^A-Za-z0-9_-]/g, "");
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const description = diagram.edges.map((edge) => {
+    const from = byId.get(edge.from)!.label, to = byId.get(edge.to)!.label;
+    return `${from}${edge.label ? `, ${edge.label},` : ""} leads to ${to}.`;
+  });
+  return <figure className="my-4 rounded-2xl border border-blue-100 bg-blue-50/40 p-3">
+    <div className="overflow-x-auto" tabIndex={0} aria-label="Scrollable diagram">
+      <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${diagram.width} ${diagram.height}`}
+        style={{ width: "100%", minWidth: `${Math.min(diagram.width, 760)}px`, height: "auto" }}>
+        <title id={`${id}-title`}>Explanation diagram</title>
+        <desc id={`${id}-desc`}>{description.join(" ")}</desc>
+        <defs><marker id={`${id}-arrow`} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L8,4 L0,8 Z" fill="#64748b" /></marker></defs>
+        {diagram.edges.map((edge, index) => {
+          const from = byId.get(edge.from)!, to = byId.get(edge.to)!;
+          const y1 = from.y + 38, y2 = to.y - 42, mid = (y1 + y2) / 2;
+          const x = (from.x + to.x) / 2;
+          return <g key={`edge-${index}`}>
+            <path d={`M ${from.x} ${y1} C ${from.x} ${mid}, ${to.x} ${mid}, ${to.x} ${y2}`} fill="none" stroke="#64748b" strokeWidth="1.7" markerEnd={`url(#${id}-arrow)`} />
+            {edge.label ? <g><rect x={x - Math.min(edge.label.length * 3.6 + 7, 114)} y={mid - 11} width={Math.min(edge.label.length * 7.2 + 14, 228)} height="22" rx="8" fill="#f8fbff" />
+              <text x={x} y={mid + 4} textAnchor="middle" fontSize="12" fill="#334155">{edge.label}</text></g> : null}
+          </g>;
+        })}
+        {diagram.nodes.map((node) => {
+          const lines = diagramLines(node.label);
+          return <g key={node.id}>
+            {node.shape === "decision" && lines.length <= 2 ? <path d={`M ${node.x} ${node.y-38} L ${node.x+94} ${node.y} L ${node.x} ${node.y+38} L ${node.x-94} ${node.y} Z`} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />
+              : <rect x={node.x-86} y={node.y-38} width="172" height="76" rx={node.shape === "round" ? "30" : "12"} fill="#fff" stroke="#2563eb" strokeWidth="1.5" />}
+            <text x={node.x} y={node.y - (lines.length - 1) * 7 + 4} textAnchor="middle" fontSize="12" fill="#0f172a">
+              {lines.map((line, index) => <tspan key={index} x={node.x} dy={index ? 14 : 0}>{line}</tspan>)}
+            </text>
+          </g>;
+        })}
+      </svg>
+    </div>
+    <figcaption className="mt-2 text-xs font-medium text-slate-600">Explanation diagram</figcaption>
+    <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer">Diagram as text</summary>
+      <ul className="mt-2 list-disc pl-5">{description.map((item, index) => <li key={index}>{item}</li>)}</ul>
+    </details>
+  </figure>;
+}
+
+function UnavailableDiagram({ source, pending }: { source: string; pending: boolean }) {
+  if (pending) return <div role="status" className="my-3 text-xs text-slate-500">Preparing diagram…</div>;
+  return <div className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+    <p>Diagram could not be displayed.</p>
+    <details className="mt-2"><summary className="cursor-pointer">Show diagram source</summary>
+      <pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{source.slice(0, MAX_DIAGRAM_CHARS)}</pre>
+    </details>
+  </div>;
+}
+
+export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }: { text: string; allowDiagrams?: boolean; streaming?: boolean }) {
   const lines = text.split("\n");
   const blocks: ReactNode[] = [];
   for (let index = 0; index < lines.length; index++) {
@@ -176,7 +348,20 @@ export function TutorMarkdown({ text }: { text: string }) {
         if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
         content.push(lines[index]);
       }
-      blocks.push(<pre key={start} className="overflow-x-auto whitespace-pre rounded bg-slate-100 p-2"><code>{content.join("\n")}</code></pre>);
+      const language = line.slice(line.indexOf(fence[1]) + fence[1].length).trim().toLowerCase();
+      const languageToken = language.split(/\s+/, 1)[0];
+      const isDiagram = languageToken === "mermaid" || (streaming && languageToken.length > 0 && "mermaid".startsWith(languageToken));
+      if (isDiagram) {
+        if (allowDiagrams) {
+          const diagramSource = content.join("\n");
+          const complete = index < lines.length;
+          const diagram = complete ? parseTutorFlowchart(diagramSource) : null;
+          blocks.push(diagram ? <TutorDiagram key={start} diagram={diagram} />
+            : <UnavailableDiagram key={start} source={diagramSource} pending={!complete && streaming} />);
+        }
+      } else {
+        blocks.push(<pre key={start} className="overflow-x-auto whitespace-pre rounded bg-slate-100 p-2"><code>{content.join("\n")}</code></pre>);
+      }
       continue;
     }
 

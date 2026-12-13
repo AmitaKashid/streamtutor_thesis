@@ -12,7 +12,7 @@ from app.conversation_context import contextual_user_query
 class PedagogicalPromptTests(unittest.TestCase):
     def test_four_modes_share_policy_but_have_distinct_methods(self):
         modules = (socratic, inquiry, adaptive, collaborative)
-        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.7.1')
+        self.assertEqual(PROMPT_SET_VERSION, 'pedagogy-v1.7.2')
         self.assertEqual(len({module.METHOD for module in modules}), 4)
         for module in modules:
             with self.subTest(module=module.__name__):

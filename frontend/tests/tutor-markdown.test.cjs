@@ -119,3 +119,73 @@ test('does not execute model-provided HTML or trusted TeX commands', () => {
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /\$\\href\{javascript:alert\(1\)\}\{link\}\$/);
 });
+
+test('renders a small written decision tree with accessible labels and branches', () => {
+  const text = 'A simple example:\n```mermaid\nflowchart TD\nA{"Rain?"} -->|Yes| B["Take umbrella"]\nA -->|No| C["Leave umbrella"]\n```\nThe labels show the paths.';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /<svg[^>]*role="img"/);
+  assert.match(html, /<title[^>]*>Explanation diagram<\/title>/);
+  assert.match(html, /Rain\?, Yes, leads to Take umbrella/);
+  assert.match(html, /Diagram as text/);
+  assert.match(html, /The labels show the paths/);
+  assert.doesNotMatch(html, /```mermaid/);
+});
+
+test('suppresses diagrams in speech mode and does not expose their source', () => {
+  const text = 'Before\n```mermaid\nflowchart TD\nA["Secret node"] --> B["Outcome"]\n```\nAfter';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: false }));
+  assert.match(html, /Before/);
+  assert.match(html, /After/);
+  assert.doesNotMatch(html, /<svg|Secret node|flowchart TD/);
+});
+
+test('waits for a streaming fence, then renders and handles malformed diagrams safely', () => {
+  const partial = 'Intro\n```mermaid\nflowchart TD\nA["Rain?"] -->';
+  const streaming = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: partial, allowDiagrams: true, streaming: true }));
+  assert.match(streaming, /Preparing diagram/);
+  assert.doesNotMatch(streaming, /flowchart TD/);
+  const ended = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: partial, allowDiagrams: true, streaming: false }));
+  assert.match(ended, /Diagram could not be displayed/);
+  const invalid = 'Before\n```mermaid\nflowchart TD\nA["X"] --> B["Y"]\nclick A "javascript:alert(1)"\n```\nAfter';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: invalid, allowDiagrams: true }));
+  assert.match(html, /Diagram could not be displayed/);
+  assert.match(html, /After/);
+  assert.doesNotMatch(html, /<svg|href="javascript:/);
+});
+
+test('renders untrusted labels as escaped text and rejects cycles and excessive graphs', () => {
+  const safe = '```mermaid\nflowchart TD\nA["<script>alert(1)</script>"] --> B["Safe"]\n```';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text: safe, allowDiagrams: true }));
+  assert.match(html, /<svg/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  const cyclic = '```mermaid\nflowchart TD\nA["First"] --> B["Second"]\nB --> A\n```';
+  assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text: cyclic, allowDiagrams: true })), /Diagram could not be displayed/);
+});
+
+test('accepts ordinary unquoted Mermaid labels as well as quoted labels', () => {
+  const text = '```mermaid\nflowchart TD\nA{Rain?} -->|Yes| B[Take umbrella]\nA -->|No| C[Stay dry]\n```';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /<svg/);
+  assert.match(html, /Take umbrella/);
+});
+
+test('delivery acknowledgement rejects hidden, invalid or unfinished diagrams', () => {
+  const { diagramsPresented } = compiled.exports;
+  const valid = 'Text\n```mermaid\nflowchart TD\nA["Question"] --> B["Outcome"]\n```';
+  assert.equal(diagramsPresented(valid, true), true);
+  assert.equal(diagramsPresented(valid, false), false);
+  assert.equal(diagramsPresented(valid.replace('flowchart TD', 'flowchart LR'), true), false);
+  assert.equal(diagramsPresented(valid.slice(0, -3), true), false);
+  assert.equal(diagramsPresented('No diagram here.', false), true);
+  assert.equal(diagramsPresented('```python\nprint(1)\n```', false), true);
+});
+
+test('rejects oversized or unsupported diagram programs without executing them', () => {
+  const longChain = ['flowchart TD'];
+  for (let i = 0; i < 10; i++) longChain.push(`N${i}["Node ${i}"] --> N${i+1}["Node ${i+1}"]`);
+  const { parseTutorFlowchart } = compiled.exports;
+  assert.equal(parseTutorFlowchart(longChain.join('\n')), null);
+  assert.equal(parseTutorFlowchart('flowchart TD\nA["A"] --> B["B"]\nclick A "https://example.com"'), null);
+  assert.equal(parseTutorFlowchart('flowchart TD\nA["A"] --> B["B"]\nB --> A'), null);
+});
