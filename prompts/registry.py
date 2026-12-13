@@ -118,7 +118,8 @@ def compose_prompt(
     parts.append("[TEACHING TURN GUIDANCE]\n" + guidance)
     delivery = {
         "spoken": "This answer will be spoken: use natural, connected sentences rather than visual formatting. Do not output diagrams, diagram code, or Mermaid blocks.",
-        "written": ("Use concise Markdown. Prefer at most ONE useful visual: a flowchart for steps or branching, a scatter plot for paired numeric relationships, or a bar chart for category comparisons. "
+        "written": ("Use concise Markdown. Prefer a compact Markdown table for a confusion matrix or other useful grid; label rows and columns. "
+                    "For a separate visual, prefer at most ONE: a flowchart for steps or branching, a scatter plot for paired numeric relationships, or a bar chart for category comparisons. "
                     "Honor explicit visual requests when feasible; omit if it adds little, values are missing, or the student asks for none. Explain it nearby; never replace the explanation. "
                     "Plot only values stated in the answer or supplied by the student; mark made-up examples hypothetical. Never invent real or slide data. "
                     "Distinguish priors, likelihoods, scores and posteriors; Naive Bayes comparisons need class priors.\n"
