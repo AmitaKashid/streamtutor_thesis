@@ -265,7 +265,7 @@ function buildTutorFlowchart(source: string): Diagram | null {
     layout: horizontal ? "horizontal" : "vertical" };
 }
 
-type DiagramIssue = "repeated-question" | "template-placeholders" | "unverified-tree" | "coded-branch";
+type DiagramIssue = "repeated-question" | "template-placeholders" | "unverified-tree" | "coded-branch" | "invalid-tree" | "invalid-matrix";
 
 function flowchartQualityIssue(diagram: Diagram, answer = ""): DiagramIssue | null {
   const normalize = (label: string) => label.normalize("NFKC").trim().toLowerCase()
@@ -410,13 +410,82 @@ export function parseTutorTree(source: string): TutorTree | null {
   return { title: value.title.trim(), features, target: value.target.trim(), rows, root };
 }
 
-// A delivery acknowledgement must not claim a hidden, invalid, or incomplete
-// diagram was presented. Ordinary code blocks are outside this check.
-export function diagramsPresented(text: string, allowDiagrams: boolean): boolean {
+// Only suppress a second graph when every node and branch can be matched to
+// the same calculated tree. Ambiguous wording fails closed rather than being
+// silently treated as a duplicate.
+function duplicatesTree(diagram: Diagram, tree: TutorTree): boolean {
+  const normalize = (value: string) => value.normalize("NFKC").trim().toLowerCase()
+    .replace(/[?!.,:;…]+$/u, "").trim().replace(/\s+/g, " ");
+  const featureMatches = (label: string, feature: string) => {
+    const expected = normalize(feature), raw = normalize(label);
+    if (raw === expected) return true;
+    const candidate = raw.replace(/^(?:is|are)\s+(?:it|the)\s+/, "").replace(/^check\s+/, "");
+    if (/\b(?:not|no|never|without)\b/.test(candidate)) return false;
+    return candidate === expected || candidate === `${expected}ing` || candidate === `${expected}y`;
+  };
+  const outcomeMatches = (label: string, prediction: string | null) => {
+    if (/\?\s*$/.test(label)) return false;
+    const raw = normalize(label), expected = normalize(prediction ?? "no prediction"), target = normalize(tree.target);
+    return raw === expected || raw === `${target}: ${expected}` || raw === `predict ${expected}`;
+  };
+  const byId = new Map(diagram.nodes.map((node) => [node.id, node]));
+  const targets = new Set(diagram.edges.map((edge) => edge.to));
+  const roots = diagram.nodes.filter((node) => !targets.has(node.id));
+  if (roots.length !== 1) return false;
+  const visited = new Set<string>();
+  const visit = (node: TreeNode, id: string): boolean => {
+    if (visited.has(id)) return false;
+    visited.add(id);
+    const actual = byId.get(id);
+    if (!actual) return false;
+    const edges = diagram.edges.filter((edge) => edge.from === id);
+    if (!node.feature) return !edges.length && outcomeMatches(actual.label, node.prediction);
+    if (!featureMatches(actual.label, node.feature) || edges.length !== node.children.length) return false;
+    for (const child of node.children) {
+      const match = edges.filter((edge) => normalize(edge.label) === normalize(child.value));
+      if (match.length !== 1 || !visit(child.node, match[0].to)) return false;
+    }
+    return true;
+  };
+  return visit(tree.root, roots[0].id) && visited.size === diagram.nodes.length;
+}
+
+function supportedTrees(text: string): TutorTree[] {
+  const trees: TutorTree[] = [];
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index++) {
     const fence = lines[index].match(/^\s*(`{3,}|~{3,})/);
     if (!fence) continue;
+    const marker = fence[1][0], minimum = fence[1].length;
+    const language = lines[index].slice(lines[index].indexOf(fence[1]) + minimum).trim().toLowerCase();
+    const content: string[] = [];
+    while (++index < lines.length) {
+      const closing = lines[index].trim();
+      if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
+      content.push(lines[index]);
+    }
+    if (language === "tutor-tree" && index < lines.length) {
+      const tree = parseTutorTree(content.join("\n"));
+      if (tree) trees.push(tree);
+      if (trees.length >= 4) break;
+    }
+  }
+  return trees;
+}
+
+function nearbyDiagramContext(lines: string[], start: number): string {
+  return lines.slice(Math.max(0, start - 8), start).join("\n").slice(-700);
+}
+
+// A delivery acknowledgement must not claim a hidden, invalid, or incomplete
+// diagram was presented. Ordinary code blocks are outside this check.
+export function diagramsPresented(text: string, allowDiagrams: boolean): boolean {
+  const lines = text.split("\n");
+  const trees = supportedTrees(text);
+  for (let index = 0; index < lines.length; index++) {
+    const fence = lines[index].match(/^\s*(`{3,}|~{3,})/);
+    if (!fence) continue;
+    const start = index;
     const language = lines[index].slice(lines[index].indexOf(fence[1]) + fence[1].length).trim().toLowerCase().split(/\s+/, 1)[0];
     const marker = fence[1][0], minimum = fence[1].length;
     const content: string[] = [];
@@ -425,11 +494,15 @@ export function diagramsPresented(text: string, allowDiagrams: boolean): boolean
       if (closing.length >= minimum && [...closing].every((c) => c === marker)) break;
       content.push(lines[index]);
     }
-    if ((language === "mermaid" || language === "tutor-chart" || language === "tutor-tree") &&
+    const graph = language === "mermaid" && index < lines.length ? buildTutorFlowchart(content.join("\n")) : null;
+    const duplicate = graph && !flowchartQualityIssue(graph) && trees.some((tree) => duplicatesTree(graph, tree));
+    if (duplicate && allowDiagrams) continue;
+    if ((language === "mermaid" || language === "tutor-chart" || language === "tutor-tree" ||
+         language === "tutor-tree-invalid" || language === "tutor-matrix" || language === "tutor-matrix-invalid") &&
         (!allowDiagrams || index >= lines.length ||
-         !(language === "mermaid" ? (() => { const graph = buildTutorFlowchart(content.join("\n"));
-           return graph && !flowchartQualityIssue(graph, text); })()
-           : language === "tutor-tree" ? parseTutorTree(content.join("\n")) : parseTutorChart(content.join("\n"))))) return false;
+         !(language === "mermaid" ? graph && !flowchartQualityIssue(graph, nearbyDiagramContext(lines, start))
+           : language === "tutor-tree" ? parseTutorTree(content.join("\n"))
+           : language === "tutor-chart" ? parseTutorChart(content.join("\n")) : null))) return false;
   }
   return true;
 }
@@ -712,11 +785,18 @@ function TutorChartGraphic({ chart }: { chart: TutorChart }) {
 
 function UnavailableDiagram({ source, pending, issue }: { source: string; pending: boolean; issue?: DiagramIssue | null }) {
   if (pending) return <div role="status" className="my-3 text-xs text-slate-500">Preparing diagram…</div>;
+  let treeRows: number | null = null;
+  if (issue === "invalid-tree") {
+    try { const parsed = JSON.parse(source); if (Array.isArray(parsed?.rows)) treeRows = parsed.rows.length; } catch { /* malformed input */ }
+  }
   return <div className="my-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
     <p>{issue === "repeated-question" ? "Diagram omitted: a question repeats its only outcome."
       : issue === "template-placeholders" ? "Diagram omitted: its labels are only template placeholders."
       : issue === "coded-branch" ? "Diagram omitted: the dataset codes and their branches could not be verified against a source."
       : issue === "unverified-tree" ? "Tree omitted: its branches could not be checked against example data. Ask for a small hypothetical tree built from rows."
+      : issue === "invalid-tree" && treeRows !== null && treeRows > 12 ? `Tree not displayed: the example has ${treeRows} rows; the current limit is 12. No rows were discarded.`
+      : issue === "invalid-tree" ? "Tree not displayed: its example data could not be validated."
+      : issue === "invalid-matrix" ? "Matrix not displayed: its class labels or counts could not be validated."
       : "Diagram could not be displayed."}</p>
     <details className="mt-2"><summary className="cursor-pointer">Show diagram source</summary>
       <pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{source.slice(0, MAX_DIAGRAM_CHARS)}</pre>
@@ -857,6 +937,7 @@ function TutorTableView({ table }: { table: TutorTable }) {
 export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }: { text: string; allowDiagrams?: boolean; streaming?: boolean }) {
   const lines = text.split("\n");
   const blocks: ReactNode[] = [];
+  const trees = supportedTrees(text);
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const fence = line.match(/^\s*(`{3,}|~{3,})/);
@@ -872,14 +953,18 @@ export function TutorMarkdown({ text, allowDiagrams = false, streaming = false }
       }
       const language = line.slice(line.indexOf(fence[1]) + fence[1].length).trim().toLowerCase();
       const languageToken = language.split(/\s+/, 1)[0];
-      const languages = ["mermaid", "tutor-chart", "tutor-tree"];
+      const languages = ["mermaid", "tutor-chart", "tutor-tree", "tutor-tree-invalid", "tutor-matrix", "tutor-matrix-invalid"];
       const isDiagram = languages.includes(languageToken) || (streaming && languageToken.length > 0 && languages.some((name) => name.startsWith(languageToken)));
       if (isDiagram) {
         if (allowDiagrams) {
           const diagramSource = content.join("\n");
           const complete = index < lines.length;
           const rawDiagram = complete && languageToken === "mermaid" ? buildTutorFlowchart(diagramSource) : null;
-          const issue = rawDiagram ? flowchartQualityIssue(rawDiagram, text) : null;
+          const duplicate = rawDiagram && !flowchartQualityIssue(rawDiagram) && trees.some((tree) => duplicatesTree(rawDiagram, tree));
+          if (duplicate) continue;
+          const issue: DiagramIssue | null = rawDiagram ? flowchartQualityIssue(rawDiagram, nearbyDiagramContext(lines, start))
+            : languageToken === "tutor-tree-invalid" ? "invalid-tree"
+            : languageToken === "tutor-matrix" || languageToken === "tutor-matrix-invalid" ? "invalid-matrix" : null;
           const diagram = issue ? null : rawDiagram;
           const chart = complete && languageToken === "tutor-chart" ? parseTutorChart(diagramSource) : null;
           const tree = complete && languageToken === "tutor-tree" ? parseTutorTree(diagramSource) : null;

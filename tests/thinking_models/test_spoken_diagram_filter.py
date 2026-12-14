@@ -11,7 +11,9 @@ class SpokenDiagramFilterTests(unittest.TestCase):
     def test_strips_diagram_at_every_possible_token_boundary(self):
         for language, body in [('mermaid', 'flowchart TD\nA["A"] --> B["B"]'),
                                ('tutor-chart', '{"type":"scatter","data":[[1,2],[3,4]]}'),
-                               ('tutor-tree', '{"origin":"hypothetical","rows":[]}')]:
+                               ('tutor-tree', '{"origin":"hypothetical","rows":[]}'),
+                               ('tutor-matrix', '{"origin":"hypothetical","tp":3}'),
+                               ('tutor-tree-invalid', '{"rows":[]}')]:
             source = f'Before.\n```{language}\n{body}\n```\nAfter.'
             expected = 'Before.\nAfter.'
             self.assertEqual(filtered(list(source)), expected)

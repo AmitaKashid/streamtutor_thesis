@@ -33,8 +33,12 @@ class VisualModelsCheckTests(unittest.TestCase):
         self.assertIn('Synthetic reference table: I30', calls[1][1])
         self.assertIn(('thinking_enabled', False), calls)
         self.assertEqual(b['visual_fences'], ['tutor-tree'])
+        self.assertIn('```tutor-tree-invalid', b['presented_answer'])
+        self.assertNotIn('Weekend plan', calls[-2][1])
         self.assertEqual(b['evidence'], 'none')
         self.assertIsNotNone(b['first_answer_seconds'])
+        self.assertIsNotNone(b['first_presented_seconds'])
+        self.assertTrue(b['prompt_sha256'])
 
     def test_checks_each_reachable_model_and_never_overwrites(self):
         class Result:

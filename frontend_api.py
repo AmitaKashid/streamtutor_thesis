@@ -832,6 +832,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # candidate, so record terminal events independently of pending candidates.
     pending_judge_turn_ids: set[str] = set()
     terminal_playback: dict[str, bool] = {}
+    terminal_visual_failure: set[str] = set()
     turn_delivery_modes: dict[str, str] = {}
     completed_text_turns: set[str] = set()
     pending_legacy_text: dict[str, dict] = {}
@@ -858,12 +859,16 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         with pending_judge_lock:
             outcome = terminal_playback.get(candidate.turn_id)
+            visual_failure = candidate.turn_id in terminal_visual_failure
             if outcome is None:
                 pending_judge_turn_ids.add(candidate.turn_id)
         if outcome is not None:
-            bridge.acknowledge(candidate.turn_id, delivered=outcome)
+            if visual_failure and not outcome:
+                bridge.acknowledge(candidate.turn_id, delivered=False, delivery_failed=True)
+            else:
+                bridge.acknowledge(candidate.turn_id, delivered=outcome)
 
-    def resolve_browser_delivery(turn_id: str, *, delivered: bool):
+    def resolve_browser_delivery(turn_id: str, *, delivered: bool, visual_failure: bool = False):
         if not isinstance(turn_id, str) or not turn_id:
             return
         bridge = _runtime_v1_bridge
@@ -871,15 +876,21 @@ async def websocket_endpoint(websocket: WebSocket):
             # Failure is sticky; a late success cannot undo interruption.
             if terminal_playback.get(turn_id) is False:
                 delivered = False
+                visual_failure = turn_id in terminal_visual_failure
+            elif visual_failure and not delivered:
+                terminal_visual_failure.add(turn_id)
             terminal_playback[turn_id] = delivered
             had_candidate = turn_id in pending_judge_turn_ids
             pending_judge_turn_ids.discard(turn_id)
             legacy_payload = pending_legacy_text.pop(turn_id, None)
-        conversation_delivery.finish(turn_id, delivered=delivered)
+        conversation_delivery.finish(turn_id, delivered=delivered, visual_rendered=not visual_failure)
         if delivered and legacy_payload is not None and _runtime_evaluator is not None:
             _runtime_evaluator.judge_and_log_async(**legacy_payload)
         if bridge is not None and had_candidate:
-            bridge.acknowledge(turn_id, delivered=delivered)
+            if visual_failure and not delivered:
+                bridge.acknowledge(turn_id, delivered=False, delivery_failed=True)
+            else:
+                bridge.acknowledge(turn_id, delivered=delivered)
 
     def cancel_all_browser_delivery():
         with pending_judge_lock:
@@ -955,6 +966,8 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         msg_type = payload.get("type")
         if msg_type in {"audio_segment_start", "audio_chunk", "audio_text"}:
+            conversation_delivery.expect(payload.get("turn_id"), payload.get("text"))
+        if msg_type == "llm_chunk" and turn_delivery_modes.get(payload.get("turn_id")) == "text":
             conversation_delivery.expect(payload.get("turn_id"), payload.get("text"))
         if msg_type == "generation_truncated":
             conversation_delivery.mark_truncated(payload.get("turn_id"))
@@ -1385,9 +1398,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 pipeline_active.set()
 
                 try:
-                    if request_args.tts_enabled and not request_cancel_event.is_set():
+                    if not request_cancel_event.is_set():
                         conversation_delivery.start(request_turn_id, transcript,
-                                                    bool(getattr(request_args, "conversation_context", False)))
+                                                    bool(getattr(request_args, "conversation_context", False)),
+                                                    mode="audio" if request_args.tts_enabled else "text")
                     selected_tts = request_tts_engine
                     if request_args.tts_enabled and selected_tts is None:
                         selected_tts = get_tts_engine_for_backend(request_args.tts_backend)
@@ -1446,7 +1460,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         event_cb=emit_from_thread,
                         word_aligner=word_aligner,
                         streaming_caption_model=streaming_tracker,
-                        defer_browser_memory=request_args.tts_enabled and request_args.browser_audio,
+                        defer_browser_memory=request_args.browser_audio,
                     )
 
                 except Exception as e:
@@ -2003,6 +2017,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     conversation_delivery.progress(turn_id, data.get("text"))
                 continue
 
+            if action == "browser_text_progress":
+                turn_id = data.get("turn_id")
+                if (isinstance(turn_id, str) and turn_id == active_audio_turn_id
+                        and turn_delivery_modes.get(turn_id) == "text"):
+                    conversation_delivery.progress(turn_id, data.get("text"))
+                continue
+
             if action == "browser_text_finished":
                 turn_id = data.get("turn_id")
                 with pending_judge_lock:
@@ -2010,7 +2031,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 if is_text_turn:
                     # A hidden, incomplete or unsupported diagram is not a
                     # fully delivered answer. Older clients omit this flag.
-                    resolve_browser_delivery(turn_id, delivered=data.get("diagram_rendered") is not False)
+                    conversation_delivery.confirm_text_complete(turn_id)
+                    visual_failure = data.get("diagram_rendered") is False
+                    resolve_browser_delivery(turn_id, delivered=not visual_failure, visual_failure=visual_failure)
                 continue
 
             if action in {"browser_audio_finished", "browser_audio_interrupted"}:

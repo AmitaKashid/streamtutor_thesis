@@ -962,6 +962,11 @@ def run_llm_tts_pipeline(
     def offer_evaluation_candidate(answer: str, *, generation_completed: bool, response_status: str):
         if evaluation_sink is None or not answer.strip():
             return
+        answer_representation = "model_output"
+        if not tts_enabled and getattr(args, "browser_audio", False):
+            from app.presentation_text import project_visible_text
+            answer = project_visible_text(answer, visual_rendered=True)
+            answer_representation = "rendered_text_projection"
         # Evaluation of browser audio is deferred until an independent
         # browser_audio_finished acknowledgement; no scoring here.
         from judge.runtime_bridge_v1 import Candidate
@@ -977,6 +982,7 @@ def run_llm_tts_pipeline(
             tutor_prompt_sha256=digest_text(llm_prompt),
             teaching_style=str(args.teaching_style),
             generation_completed=generation_completed,
+            answer_representation=answer_representation,
         )
         try:
             legacy_payload = None
@@ -1319,25 +1325,43 @@ def run_llm_tts_pipeline(
             emit({"type": "generation_truncated", "turn_id": evaluation_turn_id})
 
     def without_spoken_diagrams(stream, *, timed=False):
-        if not tts_enabled:
-            yield from stream
-            return
-        from app.spoken_diagram_filter import SpokenDiagramFilter
-        diagram_filter = SpokenDiagramFilter()
+        matrix_filter = None
+        if tts_enabled:
+            from app.spoken_diagram_filter import SpokenDiagramFilter
+            diagram_filter = SpokenDiagramFilter()
+        else:
+            from app.worked_examples import WorkedExampleFilter, MatrixTableFilter
+            from prompts.registry import get_style_method
+            selected_style = getattr(args, "teaching_style", "socratic")
+            selected_prompt = getattr(args, "teaching_prompt", None)
+            try:
+                custom = selected_prompt is not None and selected_prompt != get_style_method(selected_style)
+            except ValueError:
+                custom = selected_prompt is not None
+            diagram_filter = WorkedExampleFilter(question=transcript, topic_query=retrieval_query,
+                style=selected_style, custom=custom, source_requested=example_mode == "source",
+                instructions=(selected_prompt or "") if custom else "")
+            matrix_filter = MatrixTableFilter(question=transcript, topic_query=retrieval_query,
+                style=selected_style, custom=custom)
         last_meta = None
         for item in stream:
             piece, meta = item if timed else (item, None)
             if timed:
                 last_meta = meta
-            clean = diagram_filter.feed(piece)
+            clean = diagram_filter.feed(matrix_filter.feed(piece) if matrix_filter is not None else piece)
             if clean:
                 yield (clean, meta) if timed else clean
         if not playback.interrupted.is_set():
-            tail = diagram_filter.finish()
+            tail = diagram_filter.feed(matrix_filter.finish()) if matrix_filter is not None else ""
+            tail += diagram_filter.finish()
             if tail:
                 yield (tail, last_meta) if timed else tail
-        if diagram_filter.removed:
+        if tts_enabled and diagram_filter.removed:
             print("[SPEECH] Suppressed a diagram in a spoken answer.", flush=True)
+        elif not tts_enabled and diagram_filter.omitted_content:
+            print("[WRITTEN] Omitted unverified continuation after a computed example.", flush=True)
+        if matrix_filter is not None and matrix_filter.omitted_content:
+            print("[WRITTEN] Omitted unverified continuation after a checked matrix.", flush=True)
 
     def text_event_iter():
         nonlocal llm_first_text_t, llm_stream_done_t, chunks_count

@@ -87,7 +87,7 @@ def prompt_for(question: str, style: str, condition: str) -> str:
 def visual_fences(answer: str) -> list[str]:
     # Presence alone is not renderability, factuality, relevance or usefulness.
     return [match.lower() for match in re.findall(
-        r'(?im)^\s{0,3}(?:`{3,}|~{3,})\s*(mermaid|tutor-chart|tutor-tree)(?=\s|$)', answer)]
+        r'(?im)^\s{0,3}(?:`{3,}|~{3,})\s*(mermaid|tutor-chart|tutor-tree(?:-invalid)?|tutor-matrix(?:-invalid)?)(?=\s|$)', answer)]
 
 
 def main(argv=None):

@@ -125,6 +125,59 @@ test('omits model-authored trees with no data, and coded branches, without suppr
   assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text: process, allowDiagrams: true })), /<svg/);
 });
 
+test('suppresses only a demonstrably duplicate tree and retains an honest delivery acknowledgement', () => {
+  const tree = { ...toyTree, rows: [
+    ['Yes','Weak','Stay'], ['Yes','Strong','Stay'], ['No','Weak','Go'], ['No','Strong','Stay'],
+  ] };
+  const graph = ['flowchart TD',
+    'A{"Is it raining?"} -->|Yes| B["Plan: Stay"]',
+    'A -->|No| C{"Is it windy?"}',
+    'C -->|Weak| D["Plan: Go"]',
+    'C -->|Strong| E["Plan: Stay"]'].join('\n');
+  const text = `A tree example.\n${treeBlock(tree)}\nAnother view of this tree:\n\`\`\`mermaid\n${graph}\n\`\`\``;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.equal((html.match(/<svg\b/g) || []).length, 1);
+  assert.doesNotMatch(html, /Tree omitted/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), true);
+  const different = text.replace('|Weak| D["Plan: Go"]', '|Weak| D["Plan: Stay"]');
+  assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text: different, allowDiagrams: true })), /Tree omitted/);
+  assert.equal(compiled.exports.diagramsPresented(different, true), false);
+});
+
+test('a tree inside an ordinary code sample cannot authorize suppressing an unrelated graph', () => {
+  const tree = { ...toyTree, rows: [
+    ['Yes','Weak','Stay'], ['Yes','Strong','Stay'], ['No','Weak','Go'], ['No','Strong','Stay'],
+  ] };
+  const graph = ['flowchart TD',
+    'A{"Is it raining?"} -->|Yes| B["Plan: Stay"]',
+    'A -->|No| C{"Is it windy?"}',
+    'C -->|Weak| D["Plan: Go"]',
+    'C -->|Strong| E["Plan: Stay"]'].join('\n');
+  const text = `A tree example.\n\`\`\`\`text\n${treeBlock(tree)}\n\`\`\`\`\nHere is a tree:\n\`\`\`mermaid\n${graph}\n\`\`\``;
+  assert.equal(compiled.exports.diagramsPresented(text, true), false);
+  assert.match(renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true })), /Tree omitted/);
+});
+
+test('the tree gate uses nearby context instead of blocking unrelated later processes', () => {
+  const text = 'Decision trees split data.\n' + Array(10).fill('Another explanatory paragraph.').join('\n') +
+    '\nA separate request workflow:\n```mermaid\nflowchart TD\nA{"Valid request?"} -->|Yes| B["Process"]\nA -->|No| C["Reject"]\n```';
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /<svg/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), true);
+});
+
+test('reports an oversized tree without dropping its data or exposing it in speech', () => {
+  const tooLarge = { ...toyTree, rows: Array(16).fill(['Yes','Weak','Stay']) };
+  const text = `Before\n\`\`\`tutor-tree-invalid\n${JSON.stringify(tooLarge)}\n\`\`\`\nAfter`;
+  const html = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: true }));
+  assert.match(html, /has 16 rows; the current limit is 12/);
+  assert.match(html, /No rows were discarded/);
+  assert.match(html, /After/);
+  assert.equal(compiled.exports.diagramsPresented(text, true), false);
+  const spoken = renderToStaticMarkup(React.createElement(TutorMarkdown, { text, allowDiagrams: false }));
+  assert.doesNotMatch(spoken, /tutor-tree-invalid|"rows"/);
+});
+
 test('escapes example text and suppresses a data-tree in spoken mode', () => {
   const malicious = { ...toyTree, title: '<script>alert(1)</script>' };
   const text = `Before\n${treeBlock(malicious)}\nAfter`;

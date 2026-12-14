@@ -66,7 +66,7 @@ class ChunkedTTS:
         return [1], 24000
 
 
-def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False, caption_mode=None, args_overrides=None, evaluation_sink=None, composer=None):
+def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=None, chunker=FakeChunker, word_aligner=None, immediate=False, streaming_caption_model=None, conversation_memory=None, defer_browser_memory=False, caption_mode=None, args_overrides=None, evaluation_sink=None, composer=None, transcript='test question'):
     run = load_pipeline()
     run.__globals__.update({
         'Timer': FakeTimer,
@@ -106,7 +106,7 @@ def run_pipeline(mode, tts, *, enabled=True, pieces=None, callback=None, llm=Non
     active = threading.Event()
     active.set()
     try:
-        run(transcript='test question', stt_time=0, total_timer=FakeTimer(), llm=llm,
+        run(transcript=transcript, stt_time=0, total_timer=FakeTimer(), llm=llm,
             tts_engine=tts, retriever=None, args=args, playback=playback,
             pipeline_active=active, judge=None, evaluation_sink=evaluation_sink,
             evaluation_turn_id='turn-1', event_cb=emit,

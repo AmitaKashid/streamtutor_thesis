@@ -339,6 +339,24 @@ function useTutorSocket(url: string, speechEnabled: boolean) {
   const notifiedTurnIdsRef = useRef(new Set<string>());
   const stoppedRef = useRef(false);
   const deliveryModeRef = useRef<"audio" | "text">("audio");
+  const textProgressRef = useRef<{turnId: string; text: string} | null>(null);
+
+  // Only acknowledge text after React has committed it. Progress precedes
+  // the terminal acknowledgement in WebSocket order, including batched turns.
+  useEffect(() => {
+    const turnId = playbackTurnIdRef.current;
+    if (!turnId || deliveryModeRef.current !== "text" || stoppedRef.current) return;
+    const message = messages.find((m) => m.id === `assistant_${turnId}` && m.deliveryMode === "text");
+    const ws = wsRef.current;
+    if (!message || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const previous = textProgressRef.current?.turnId === turnId ? textProgressRef.current.text : "";
+    const basis = message.text.startsWith(previous) ? previous : previous.trimStart();
+    if (!message.text.startsWith(basis)) return;
+    const delta = message.text.slice(basis.length);
+    if (!delta) return;
+    ws.send(JSON.stringify({ action: "browser_text_progress", turn_id: turnId, text: delta }));
+    textProgressRef.current = { turnId, text: previous + delta };
+  }, [messages]);
 
   // Acknowledge only after React has committed the exact completed answer.
   useEffect(() => {
@@ -557,6 +575,7 @@ function useTutorSocket(url: string, speechEnabled: boolean) {
               stopBrowserAudio(playbackTurnIdRef.current);
             }
             playbackTurnIdRef.current = data.turn_id;
+            textProgressRef.current = null;
             getPlayback().start(data.turn_id);
             updateResponse({ type: "start", audio: data.delivery_mode === "audio" });
             const turnModel = data.model ?? null;
