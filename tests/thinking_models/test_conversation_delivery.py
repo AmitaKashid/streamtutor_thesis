@@ -3,6 +3,7 @@ import threading
 import time
 import types
 import unittest
+import json
 from unittest.mock import Mock
 
 from app.conversation_delivery import ConversationDelivery
@@ -36,6 +37,51 @@ class ConversationDeliveryTests(unittest.TestCase):
         self.delivery.finish('one', delivered=True)
         self.delivery.finish('one', delivered=False)  # duplicate is harmless
         self.assertEqual(self.memory.snapshot(), [{'user':'Question?', 'assistant':'Answer.'}])
+
+    def test_text_history_uses_the_rendered_example_not_hidden_visual_code(self):
+        tree = {'origin':'hypothetical','title':'Example','features':['Weather'],'target':'Plan',
+                'rows':[['Rain','Stay'],['Rain','Stay'],['Sun','Go'],['Sun','Go']]}
+        raw = 'A toy tree.\n```tutor-tree\n' + json.dumps(tree) + '\n```\nThe first split uses Weather.'
+        self.delivery.start('one', 'Question?', True, mode='text')
+        self.delivery.expect('one', raw)
+        self.assertTrue(self.delivery.progress('one', raw))
+        self.delivery.finish('one', delivered=True, visual_rendered=True)
+        answer = self.memory.snapshot()[0]['assistant']
+        self.assertIn('Weather = Rain -> predict Stay', answer)
+        self.assertIn('Weather = Sun -> predict Go', answer)
+        self.assertNotIn('```', answer)
+        self.assertNotIn('"rows"', answer)
+
+    def test_rejected_visual_is_not_stored_as_if_displayed(self):
+        raw = 'A table follows.\n```tutor-tree-invalid\nSECRET VISUAL CODE\n```\nDone.'
+        self.delivery.start('one', 'Question?', True, mode='text')
+        self.delivery.expect('one', raw)
+        self.assertTrue(self.delivery.progress('one', raw))
+        self.delivery.finish('one', delivered=False, visual_rendered=False)
+        answer = self.memory.snapshot()[0]['assistant']
+        self.assertIn('not displayed', answer)
+        self.assertNotIn('SECRET VISUAL CODE', answer)
+        self.assertIn('Done.', answer)
+
+    def test_batched_trimmed_text_progress_is_valid_but_fabrication_is_not(self):
+        self.delivery.start('one', 'Question?', True, mode='text')
+        self.delivery.expect('one', '  Actual answer. ')
+        self.assertFalse(self.delivery.progress('one', 'Invented answer.'))
+        self.assertTrue(self.delivery.progress('one', 'Actual answer.'))
+        self.delivery.finish('one', delivered=True)
+        self.assertEqual(self.memory.snapshot()[0]['assistant'], 'Actual answer.')
+
+    def test_completed_legacy_text_ack_uses_only_server_emitted_content(self):
+        self.delivery.start('one', 'Question?', True, mode='text')
+        self.delivery.expect('one', 'Server answer.')
+        self.assertTrue(self.delivery.confirm_text_complete('one'))
+        self.delivery.finish('one', delivered=True)
+        self.assertEqual(self.memory.snapshot()[0]['assistant'], 'Server answer.')
+
+    def test_normal_code_containing_visual_like_text_is_not_stripped(self):
+        from app.presentation_text import project_visible_text
+        text = 'Code:\n````python\ntext = "```mermaid"\n```mermaid\nnot a visual\n```\n````\nDone.'
+        self.assertEqual(project_visible_text(text, visual_rendered=True), text)
 
     def test_delivered_truncated_turn_is_labelled_in_history(self):
         self.delivery.start('one', 'Question?', True)

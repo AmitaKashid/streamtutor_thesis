@@ -31,6 +31,7 @@ class Candidate:
     tutor_prompt_sha256: str
     teaching_style: str
     generation_completed: bool
+    answer_representation: str = 'model_output'
 
 class DeliveryCoordinator:
     def __init__(self, service: RuntimeJudgeService, *, rubric_sha256: str,
@@ -53,15 +54,16 @@ class DeliveryCoordinator:
             return True
 
     def acknowledge(self, turn_id: str, *, delivered: bool,
-                    generation_failed: bool = False) -> list[tuple[str,str]]:
-        if delivered and generation_failed:
-            raise ValueError('A failed generation cannot be marked delivered')
+                    generation_failed: bool = False, delivery_failed: bool = False) -> list[tuple[str,str]]:
+        if (delivered and (generation_failed or delivery_failed)) or (generation_failed and delivery_failed):
+            raise ValueError('Conflicting delivery or generation outcome')
         with self._lock:
             if turn_id in self._resolved or turn_id not in self._pending:
                 return []
             c=self._pending.pop(turn_id)
             self._resolved.add(turn_id)
         outcome = (TurnOutcome.GENERATION_FAILED if generation_failed else
+                   TurnOutcome.DELIVERY_FAILED if delivery_failed else
                    TurnOutcome.DELIVERED if delivered and c.generation_completed else
                    TurnOutcome.INTERRUPTED if not delivered else TurnOutcome.GENERATION_FAILED)
         evidence=() if not c.rag_context.strip() else (
@@ -77,7 +79,8 @@ class DeliveryCoordinator:
                 judge_model_id=self.judge_model_id,judge_prompt_sha256=self.judge_prompt_sha256,
                 evaluation_dimension=dimension,teacher_style=c.teaching_style,
                 generation_completed=c.generation_completed,
-                delivery_completed=outcome==TurnOutcome.DELIVERED)
+                delivery_completed=outcome==TurnOutcome.DELIVERED,
+                metadata={'answer_representation': c.answer_representation})
             results.append(self.service.submit(request))
         return results
 

@@ -42,6 +42,20 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue(all(status == 'skipped' for _, status in results))
         self.assertTrue(all(request.outcome == TurnOutcome.GENERATION_FAILED for request in captured))
         self.assertEqual(self.calls, [])
+    def test_undisplayed_visual_is_delivery_failure_not_user_interruption(self):
+        from unittest.mock import patch
+        from judge.runtime_contract_v1 import TurnOutcome
+        self.bridge.candidate_ready(self.c)
+        captured=[]
+        original=self.service.submit
+        def capture(request):
+            captured.append(request)
+            return original(request)
+        with patch.object(self.service, 'submit', side_effect=capture):
+            results=self.bridge.acknowledge('turn', delivered=False, delivery_failed=True)
+        self.assertTrue(all(status=='skipped' for _, status in results))
+        self.assertTrue(all(r.outcome == TurnOutcome.DELIVERY_FAILED for r in captured))
+        self.assertTrue(all(r.metadata['answer_representation'] == 'model_output' for r in captured))
     def test_no_rag_skips_groundedness(self):
         from dataclasses import replace
         c=replace(self.c,rag_context='')

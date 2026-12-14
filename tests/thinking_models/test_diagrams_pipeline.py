@@ -27,7 +27,7 @@ class DiagramPipelineTests(unittest.TestCase):
         self.assertIn('The path reaches a leaf.', generated)
 
     def test_written_pipeline_retains_diagram_for_the_renderer(self):
-        for output in (ANSWER, CHART, TABLE, TREE):
+        for output in (ANSWER, CHART, TABLE):
             events = run_pipeline('stream-input', None, enabled=False, pieces=list(output))
             answer = next(event['text'] for event in events if event['type']=='text_complete')
             self.assertEqual(answer, output)
@@ -52,11 +52,79 @@ class DiagramPipelineTests(unittest.TestCase):
                 with self.subTest(model=model, style=style), contextlib.redirect_stdout(io.StringIO()):
                     provider = LegacyProvider() if model.startswith('llama') else ThinkingProvider()
                     events = run_pipeline('stream-input', None, enabled=False, llm=provider,
-                        composer=compose_prompt, args_overrides={'llm_model':model, 'teaching_style':style})
+                        transcript='What is a decision tree?', composer=compose_prompt,
+                        args_overrides={'llm_model':model, 'teaching_style':style})
                     self.assertEqual(len(provider.prompts), 1)
                     self.assertIn('```tutor-tree', provider.prompts[0])
                     answer = next(event['text'] for event in events if event['type']=='text_complete')
-                    self.assertEqual(answer, TREE)
+                    self.assertIn('```tutor-tree', answer)
+                    self.assertIn('first split uses `Rain`', answer)
+                    if style == 'socratic':
+                        self.assertNotIn('This is illustrative.', answer)
+                    else:
+                        self.assertIn('This is illustrative.', answer)
+
+    def test_confusion_matrix_drops_unrelated_tree_and_unanswerable_followup(self):
+        import json
+        data = {'origin':'hypothetical','title':'Flu Detection','features':['Symptoms'],'target':'Class',
+                'rows':[['Cough,Fever','Flu']]*4 + [['SoreThroat','NoFlu']]*12}
+        matrix = ('| True Membership \\ Predicted | Predicted Positive | Predicted Negative |\n'
+                  '|---|---|---|\n| Actual Positive | TP: 4 | FN: 0 |\n'
+                  '| Actual Negative | FP: 4 | TN: 8 |\n')
+        output = 'A binary confusion matrix.\n```tutor-tree\n' + json.dumps(data) + '\n```\n' + matrix + '\nImprove recall beyond 100%.'
+        with contextlib.redirect_stdout(io.StringIO()):
+            events = run_pipeline('stream-input', None, enabled=False, pieces=list(output),
+                transcript='What is a confusion matrix?', args_overrides={'teaching_style':'socratic'})
+        answer = next(event['text'] for event in events if event['type']=='text_complete')
+        self.assertNotIn('tutor-tree', answer)
+        self.assertIn('FP: 4', answer)
+        self.assertIn('actual negative case is predicted positive', answer)
+        self.assertNotIn('Improve recall beyond 100%', answer)
+
+    def test_judge_gets_text_projection_with_computed_tree_paths(self):
+        candidates = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            events = run_pipeline('stream-input', None, enabled=False, pieces=list(TREE),
+                transcript='Explain with an example', args_overrides={'teaching_style':'socratic'},
+                evaluation_sink=lambda candidate, status: candidates.append((candidate, status)))
+        self.assertEqual(len(candidates), 1)
+        candidate, status = candidates[0]
+        shown = next(event['text'] for event in events if event['type']=='text_complete')
+        self.assertEqual(status, 'completed')
+        self.assertIn('```tutor-tree', shown)
+        self.assertIn('Rain = Yes -> predict Stay', candidate.answer)
+        self.assertIn('Rain = No -> predict Go', candidate.answer)
+        self.assertNotIn('```tutor-tree', candidate.answer)
+        self.assertEqual(candidate.answer_representation, 'rendered_text_projection')
+
+    def test_matrix_intro_streams_before_the_table_or_model_completion(self):
+        release, first_text = threading.Event(), threading.Event()
+        class PausedProvider:
+            def stream(self, _prompt):
+                yield 'A confusion matrix compares predictions with actual classes.'
+                if not release.wait(5): raise TimeoutError('test did not release')
+                yield '\n' + TABLE
+        def capture(event, _playback):
+            if event.get('type') == 'llm_chunk' and event.get('text'):
+                first_text.set()
+        outcomes = []
+        def run():
+            try:
+                outcomes.append(run_pipeline('stream-input', None, enabled=False, llm=PausedProvider(),
+                    transcript='What is a confusion matrix?', args_overrides={'teaching_style':'socratic'}, callback=capture))
+            except Exception as exc:
+                outcomes.append(exc)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(first_text.wait(3))
+            self.assertTrue(worker.is_alive())
+        finally:
+            release.set()
+            worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(outcomes), 1)
+        if isinstance(outcomes[0], Exception): raise outcomes[0]
 
     def test_speech_pipeline_suppresses_chart_across_token_boundaries(self):
         engine = StreamingTTS()
